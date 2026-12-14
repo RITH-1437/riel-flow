@@ -16,11 +16,11 @@ const error = ref<string | null>(null);
 // Before the router resolves, route.path is '/' — read the real URL for the first skeleton.
 const isDashboard = computed(() => (route.matched.length ? route.path : location.pathname) === '/');
 
-const nav: { to: string; label: string; icon: IconName }[] = [
-  { to: '/', label: 'Dashboard', icon: 'home' },
-  { to: '/transactions', label: 'Transactions', icon: 'list' },
-  { to: '/rules', label: 'Payday', icon: 'split' },
-  { to: '/settings', label: 'Settings', icon: 'settings' },
+const nav: { to: string; label: string; short: string; icon: IconName }[] = [
+  { to: '/', label: 'Dashboard', short: 'Home', icon: 'home' },
+  { to: '/transactions', label: 'Transactions', short: 'Activity', icon: 'list' },
+  { to: '/rules', label: 'Payday', short: 'Payday', icon: 'split' },
+  { to: '/settings', label: 'Settings', short: 'Settings', icon: 'settings' },
 ];
 
 const cycleLabel = computed(() => {
@@ -62,9 +62,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 </script>
 
 <template>
-  <div class="min-h-dvh pb-24 sm:pb-10">
-    <header class="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-md">
-      <div class="mx-auto flex h-15 max-w-6xl items-center gap-3 px-4 sm:px-6">
+  <div class="min-h-dvh pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-10">
+    <header class="sticky top-0 z-30 border-b border-line bg-canvas/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+      <div class="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:h-15 sm:px-6">
         <RouterLink to="/" class="flex shrink-0 items-center gap-2.5" aria-label="Salary Flow home">
           <svg viewBox="0 0 32 32" class="h-7 w-7" aria-hidden="true">
             <rect width="32" height="32" rx="8" fill="#0b1120" />
@@ -103,7 +103,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
       </div>
     </header>
 
-    <main class="mx-auto max-w-6xl px-4 pt-5 sm:px-6 sm:pt-7">
+    <main class="mx-auto max-w-6xl px-3.5 pt-4 min-[400px]:px-4 sm:px-6 sm:pt-7">
       <div v-if="error" class="card card-pad mx-auto mt-6 max-w-lg text-sm">
         <div class="flex items-start gap-3">
           <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bad/10 text-bad-ink"><AppIcon name="alert" /></span>
@@ -136,16 +136,16 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
             <AppIcon name="plus" :size="22" />
           </button>
         </div>
-        <RouterLink :to="n.to" class="flex flex-col items-center gap-1 py-2.5 text-[10.5px] font-semibold text-faint" exact-active-class="!text-ink">
-          <AppIcon :name="n.icon" :size="20" />
-          {{ n.label }}
+        <RouterLink :to="n.to" class="flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-faint" exact-active-class="!text-ink" :aria-label="n.label">
+          <AppIcon :name="n.icon" :size="22" />
+          {{ n.short }}
         </RouterLink>
       </template>
     </nav>
 
     <QuickAddModal v-if="ui.quickAddOpen && ref$.loaded" />
 
-    <div class="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex flex-col items-center gap-2 px-4 sm:bottom-6" aria-live="polite">
+    <div class="pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-[60] flex flex-col items-center gap-2 px-4 sm:bottom-6" aria-live="polite">
       <TransitionGroup
         enter-from-class="translate-y-2 opacity-0"
         enter-active-class="transition duration-200"

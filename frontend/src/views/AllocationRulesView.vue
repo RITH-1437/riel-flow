@@ -230,8 +230,8 @@ function cycleRate(c: CycleListItem) {
       </div>
 
       <!-- rules with live amounts -->
-      <div class="flex items-center justify-between px-4 pt-4 sm:px-5">
-        <div>
+      <div class="flex items-start justify-between gap-3 px-4 pt-4 sm:items-center sm:px-5">
+        <div class="min-w-0">
           <h2 class="section-title">Allocation rules</h2>
           <p class="mt-0.5 text-xs text-muted">Run top to bottom. % takes a share of gross salary; fixed takes a set amount. Each is capped at what's left.</p>
         </div>
@@ -293,7 +293,29 @@ function cycleRate(c: CycleListItem) {
       <div class="card-pad pb-3">
         <h2 class="section-title">Pay cycle history</h2>
       </div>
-      <div class="overflow-x-auto">
+      <!-- phones: one card per cycle -->
+      <ul class="divide-y divide-line border-t border-line sm:hidden">
+        <template v-if="!cyclesLoaded && !ref$.cycles.length">
+          <li v-for="i in 3" :key="`msk${i}`" class="space-y-2 px-4 py-3.5"><SkeletonBlock class="h-4 w-40" /><SkeletonBlock class="h-3 w-56" /></li>
+        </template>
+        <li v-for="c in ref$.cycles" :key="`m${c.id}`" class="flex items-start gap-3 px-4 py-3.5">
+          <RouterLink :to="{ name: 'transactions', query: { cycle_id: c.id } }" class="min-w-0 flex-1">
+            <p class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="num text-[13px] font-semibold">{{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}</span>
+              <span v-if="ref$.currentCycle?.id === c.id" class="pill h-5 border-good/30 bg-good/10 text-good-ink">current</span>
+            </p>
+            <p v-if="c.note" class="mt-0.5 truncate text-xs text-muted">{{ c.note }}</p>
+            <dl class="num mt-2 grid grid-cols-3 gap-2 text-xs">
+              <div><dt class="text-faint">Salary</dt><dd class="font-semibold">{{ ref$.money(c.salary_amount, c.salary_currency) }}</dd></div>
+              <div><dt class="text-faint">Spent</dt><dd>{{ ref$.money(c.spent_base, ref$.base) }}</dd></div>
+              <div><dt class="text-faint">Saved</dt><dd class="text-good-ink">{{ ref$.money(c.saved_base, ref$.base) }}</dd></div>
+            </dl>
+            <p class="num mt-1.5 text-[11px] text-faint">Rate 1 {{ c.rates?.base ?? ref$.base }} = {{ cycleRate(c) }}</p>
+          </RouterLink>
+          <button class="btn-icon -mr-2 shrink-0 hover:!text-bad-ink" :aria-label="`Delete payday ${longDate(c.start_date)}`" @click="deletingCycle = c"><AppIcon name="trash" :size="16" /></button>
+        </li>
+      </ul>
+      <div class="hidden overflow-x-auto sm:block">
         <table class="w-full min-w-[620px] text-[13px]">
           <thead>
             <tr class="border-y border-line bg-canvas/60 text-left">

@@ -43,7 +43,7 @@ const accountColor = (id: number | null) => ref$.account(id)?.color ?? '#94a3b8'
 <template>
   <div>
     <section v-for="g in groups" :key="g.date">
-      <header v-if="grouped" class="sticky top-15 z-10 -mx-4 flex items-baseline justify-between gap-3 border-b border-line bg-surface/95 px-4 pt-4 pb-2 backdrop-blur sm:-mx-5 sm:px-5">
+      <header v-if="grouped" class="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 -mx-4 sm:top-15 flex items-baseline justify-between gap-3 border-b border-line bg-surface/95 px-4 pt-4 pb-2 backdrop-blur sm:-mx-5 sm:px-5">
         <h3 class="text-xs font-bold text-ink-2">{{ dayLabel(g.date) }}</h3>
         <p class="num flex gap-3 text-xs text-muted">
           <span v-if="g.income" class="text-good-ink">+{{ ref$.money(g.income, ref$.base) }}</span>

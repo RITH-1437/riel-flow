@@ -24,7 +24,7 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
 <template>
   <ul class="space-y-5">
     <li v-for="b in budgets" :key="b.account_id">
-      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4">
+      <div class="grid grid-cols-1 items-start gap-x-4 min-[400px]:grid-cols-[minmax(0,1fr)_auto]">
         <div class="min-w-0">
           <p class="flex items-center gap-2 text-[13px] font-semibold">
             <span class="dot" :style="{ background: b.color ?? '#8a8a8a' }" />
@@ -32,7 +32,7 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
           </p>
           <p v-if="b.label !== b.account_name" class="mt-0.5 truncate pl-4 text-xs text-muted" :title="b.label">{{ b.label }}</p>
         </div>
-        <p class="num text-right text-[13px] whitespace-nowrap">
+        <p class="num mt-1 pl-4 text-[13px] whitespace-nowrap min-[400px]:mt-0 min-[400px]:pl-0 min-[400px]:text-right">
           <span class="font-semibold">{{ ref$.money(b.spent, b.currency) }}</span>
           <span class="text-faint"> / {{ ref$.money(b.allocated, b.currency) }}</span>
         </p>
@@ -49,13 +49,13 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
       </div>
 
       <div class="mt-1.5 flex items-center justify-between gap-2 text-xs">
-        <p class="num flex items-center gap-1" :class="{ 'font-semibold text-bad-ink': state(b) === 'over', 'font-semibold text-warn-ink': state(b) === 'ahead', 'text-muted': state(b) === 'ok' || state(b) === 'saving' }">
+        <p class="num flex min-w-0 items-center gap-1" :class="{ 'font-semibold text-bad-ink': state(b) === 'over', 'font-semibold text-warn-ink': state(b) === 'ahead', 'text-muted': state(b) === 'ok' || state(b) === 'saving' }">
           <template v-if="state(b) === 'over'"><AppIcon name="alert" :size="13" />Over by {{ ref$.money(-b.remaining, b.currency) }}</template>
           <template v-else-if="state(b) === 'ahead'"><AppIcon name="up" :size="13" />Ahead of pace · {{ ref$.money(b.remaining, b.currency) }} left</template>
           <template v-else-if="state(b) === 'saving'">{{ ref$.money(b.allocated - b.spent, b.currency) }} saved this cycle</template>
           <template v-else>{{ ref$.money(b.remaining, b.currency) }} left</template>
         </p>
-        <button v-if="lowWallet(b)" class="shrink-0 rounded-md px-1.5 py-0.5 font-semibold text-ink-2 hover:bg-hover max-sm:py-2" @click="$emit('topUp', b.account_id)">
+        <button v-if="lowWallet(b)" class="-my-2 shrink-0 rounded-md px-2 py-2 font-semibold text-ink-2 hover:bg-hover sm:my-0 sm:px-1.5 sm:py-0.5" @click="$emit('topUp', b.account_id)">
           Top up →
         </button>
       </div>

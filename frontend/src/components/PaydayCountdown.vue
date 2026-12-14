@@ -19,7 +19,7 @@ const showMath = ref(false);
 </script>
 
 <template>
-  <div class="relative flex flex-col overflow-hidden rounded-2xl bg-ink p-5 text-white shadow-pop sm:p-6">
+  <div class="relative flex flex-col overflow-hidden rounded-2xl bg-ink p-4 text-white shadow-pop min-[400px]:p-5 sm:p-6">
     <div class="pointer-events-none absolute -top-24 -right-20 h-56 w-56 rounded-full bg-good/20 blur-3xl" aria-hidden="true" />
 
     <div class="relative flex items-start justify-between gap-4">
@@ -27,12 +27,12 @@ const showMath = ref(false);
         <p class="eyebrow !text-white/50">Next payday</p>
         <p v-if="days === 0" class="mt-2 text-[34px] leading-none font-bold tracking-tight">Today 🎉</p>
         <p v-else class="mt-2 flex items-baseline gap-2">
-          <span class="num text-[44px] leading-none font-semibold">{{ days }}</span>
+          <span class="num text-[40px] leading-none font-semibold min-[400px]:text-[44px]">{{ days }}</span>
           <span class="text-[15px] font-semibold text-white/60">{{ days === 1 ? 'day' : 'days' }}</span>
         </p>
         <p class="num mt-2 text-[13px] text-white/60">{{ longDate(date) }}</p>
       </div>
-      <button class="btn-accent shrink-0 max-sm:h-11" @click="$emit('record')"><AppIcon name="plus" />Record payday</button>
+      <button class="btn-accent shrink-0 px-3 min-[400px]:px-3.5" @click="$emit('record')"><AppIcon name="plus" />Record<span class="hidden min-[360px]:inline">&nbsp;payday</span></button>
     </div>
 
     <div v-if="progress !== null" class="relative mt-6 space-y-4">
@@ -49,7 +49,7 @@ const showMath = ref(false);
       <button
         v-if="safeDaily"
         type="button"
-        class="flex w-full items-center justify-between gap-3 rounded-xl bg-white/[0.06] px-4 py-3 text-left ring-1 ring-white/10 transition hover:bg-white/[0.09]"
+        class="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl bg-white/[0.06] px-3.5 py-3 text-left min-[400px]:px-4 ring-1 ring-white/10 transition hover:bg-white/[0.09]"
         :aria-expanded="showMath"
         @click="showMath = !showMath"
       >

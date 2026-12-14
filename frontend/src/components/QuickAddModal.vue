@@ -245,7 +245,7 @@ const kindHint: Record<TxKind, string> = {
             id="qa-amount"
             ref="amountInput"
             v-model="amount"
-            class="num h-14 w-full min-w-0 bg-transparent text-[28px] font-semibold outline-none placeholder:text-faint"
+            class="num h-13 w-full min-w-0 bg-transparent text-[26px] font-semibold outline-none placeholder:text-faint sm:h-14 sm:text-[28px]"
             type="number"
             :inputmode="decimals === 0 ? 'numeric' : 'decimal'"
             min="0"
@@ -255,7 +255,7 @@ const kindHint: Record<TxKind, string> = {
           />
           <span class="num shrink-0 rounded-md bg-canvas px-2 py-1 text-xs font-semibold text-ink-2">{{ currency }}</span>
         </div>
-        <div class="-mx-1 mt-2 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]">
+        <div class="-mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
           <button
             v-for="p in presetAmounts"
             :key="p"
@@ -326,7 +326,8 @@ const kindHint: Record<TxKind, string> = {
       <!-- category -->
       <div v-if="kind !== 'transfer'">
         <span class="label">Category</span>
-        <div class="flex flex-wrap gap-1.5">
+        <!-- phones: two swipeable rows instead of a tall wrap; sm+: wrap -->
+        <div class="-mx-4 grid auto-cols-max grid-flow-col grid-rows-2 gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
           <button
             v-for="c in categories"
             :key="c.id"
@@ -352,12 +353,12 @@ const kindHint: Record<TxKind, string> = {
           <input id="qa-note" v-model="note" class="input" type="text" maxlength="500" placeholder="Optional" />
         </div>
       </div>
-      <div v-if="noteChips.length && !editing" class="-mt-2 flex flex-wrap gap-1.5">
+      <div v-if="noteChips.length && !editing" class="-mx-4 -mt-2 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
         <button
           v-for="r in noteChips"
           :key="r.note"
           type="button"
-          class="h-7 rounded-md bg-canvas px-2 text-xs font-medium text-ink-2 transition hover:bg-ink/8 max-sm:h-9"
+          class="h-9 shrink-0 rounded-md bg-canvas px-2.5 text-xs font-medium whitespace-nowrap text-ink-2 transition hover:bg-ink/8 sm:h-7 sm:px-2"
           @click="useNote(r)"
         >
           {{ r.note }}
@@ -370,7 +371,7 @@ const kindHint: Record<TxKind, string> = {
       </p>
 
       <!-- sticky footer keeps the primary action in the thumb zone on mobile -->
-      <div class="sticky -bottom-5 -mx-5 flex items-center justify-between gap-2 border-t border-line bg-surface px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+      <div class="sticky -bottom-[max(1.25rem,env(safe-area-inset-bottom))] -mx-4 flex items-center justify-between gap-2 border-t border-line bg-surface px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:-bottom-5 sm:-mx-5 sm:px-5 sm:pb-5">
         <button v-if="editing" type="button" class="btn-danger -ml-2 max-sm:h-11" @click="remove"><AppIcon name="trash" />Delete</button>
         <label v-else class="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-semibold text-ink-2 sm:min-h-0">
           <input v-model="keepOpen" type="checkbox" class="h-4 w-4 accent-ink" /> Add another

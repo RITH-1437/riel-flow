@@ -92,14 +92,14 @@ function topUp(accountId: number) {
             <button v-for="c in displayOptions" :key="c" role="radio" class="seg num !h-7 !px-2.5 text-xs max-sm:!h-9" :aria-checked="display === c" @click="display = c">{{ c }}</button>
           </div>
         </div>
-        <p class="num mt-3 text-[30px] leading-tight font-semibold tracking-tight">{{ ref$.money(total, display) }}</p>
+        <p class="num mt-3 truncate text-[26px] leading-tight font-semibold tracking-tight min-[400px]:text-[30px]">{{ ref$.money(total, display) }}</p>
         <p v-if="otherOf(display)" class="num text-xs text-muted">≈ {{ ref$.money(ref$.convert(total, display, otherOf(display)!), otherOf(display)!) }}</p>
 
-        <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        <div class="mt-4 grid grid-cols-2 gap-2 min-[400px]:gap-2.5 sm:grid-cols-3">
           <div
             v-for="a in accounts"
             :key="a.id"
-            class="group relative flex min-w-0 flex-col rounded-xl border border-line bg-surface p-3 transition hover:border-line-strong"
+            class="group relative flex min-w-0 flex-col rounded-xl border border-line bg-surface p-2.5 transition hover:border-line-strong min-[400px]:p-3"
             :class="isLow(a) ? 'border-warn/40 bg-warn/[0.04]' : ''"
           >
             <RouterLink :to="{ name: 'transactions', query: { account_id: a.id } }" class="absolute inset-0 rounded-xl" :aria-label="`${a.name} transactions`" />
@@ -107,11 +107,11 @@ function topUp(accountId: number) {
               <span class="dot" :style="{ background: a.color ?? '#94a3b8' }" />
               <span class="truncate">{{ a.name }}</span>
             </p>
-            <p class="num mt-2 truncate text-[17px] font-semibold" :class="a.balance < 0 ? 'text-bad-ink' : ''">{{ ref$.money(a.balance, a.currency) }}</p>
+            <p class="num mt-2 truncate text-[15px] font-semibold min-[400px]:text-[17px]" :class="a.balance < 0 ? 'text-bad-ink' : ''">{{ ref$.money(a.balance, a.currency) }}</p>
             <p v-if="otherOf(a.currency)" class="num truncate text-[11px] text-muted">≈ {{ ref$.money(ref$.convert(a.balance, a.currency, otherOf(a.currency)!), otherOf(a.currency)!) }}</p>
             <button
               v-if="isLow(a)"
-              class="relative z-[1] mt-2 inline-flex h-7 items-center gap-1 self-start rounded-md bg-ink px-2 text-[11px] font-semibold text-white hover:bg-ink-2 max-sm:h-9"
+              class="relative z-[1] mt-2 inline-flex h-9 items-center gap-1 self-start rounded-md bg-ink px-2.5 text-xs font-semibold text-white hover:bg-ink-2 sm:h-7 sm:px-2 sm:text-[11px]"
               @click="topUp(a.id)"
             >
               <AppIcon name="swap" :size="12" />Top up
@@ -128,11 +128,15 @@ function topUp(accountId: number) {
           <div class="card-pad pb-0">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
               <h2 class="section-title">This cycle's flow</h2>
-              <p class="text-xs text-muted">Hover a ribbon for detail · in <span class="num">{{ base }}</span></p>
+              <p class="text-xs text-muted"><span class="hidden sm:inline">Hover a ribbon for detail · </span>in <span class="num">{{ base }}</span></p>
             </div>
           </div>
-          <div class="px-2 pt-2 sm:px-4">
-            <SankeyChart v-if="cycle.sankey.links.length" :data="cycle.sankey" :format="fmtBase" />
+          <div class="pt-2 sm:px-4">
+            <!-- phones: keep the chart readable and let it scroll sideways -->
+            <div v-if="cycle.sankey.links.length" class="overflow-x-auto overscroll-x-contain px-2 [scrollbar-width:thin] sm:px-0">
+              <SankeyChart class="min-w-[600px] sm:min-w-0" :data="cycle.sankey" :format="fmtBase" />
+            </div>
+            <p v-if="cycle.sankey.links.length" class="px-4 pt-1 text-[11px] text-faint sm:hidden">Swipe the chart sideways to see where it all went →</p>
             <EmptyState v-else icon="split" title="No money has moved yet" body="Flows appear after your payday split and first expenses." />
           </div>
           <dl class="grid grid-cols-2 border-t border-line sm:grid-cols-4">
