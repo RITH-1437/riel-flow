@@ -1,48 +1,64 @@
 <script setup lang="ts">
+import AppIcon from './AppIcon.vue';
 import { useReferenceStore } from '@/stores/reference';
 import type { Budget } from '@/types';
 
-/** One bar per funded account: spent vs allocated this cycle, with a pace marker for "where you should be". */
-defineProps<{ budgets: Budget[]; pace: number | null }>();
+/** One row per funded wallet: spent vs allocated this cycle, with an even-pace marker. */
+const props = defineProps<{ budgets: Budget[]; pace: number | null }>();
+defineEmits<{ topUp: [accountId: number] }>();
 const ref$ = useReferenceStore();
-const pct = (b: Budget) => (b.allocated > 0 ? Math.min(1, b.spent / b.allocated) : b.spent > 0 ? 1 : 0);
-const over = (b: Budget) => b.spent > b.allocated;
-const ahead = (b: Budget, pace: number | null) => pace !== null && !over(b) && b.allocated > 0 && b.spent / b.allocated > pace + 0.1;
+
+const isSaving = (b: Budget) => b.kind === 'savings' || b.kind === 'investment';
+const used = (b: Budget) => (b.allocated > 0 ? b.spent / b.allocated : b.spent > 0 ? 1 : 0);
+type State = 'over' | 'ahead' | 'ok' | 'saving';
+function state(b: Budget): State {
+  if (isSaving(b)) return b.spent > b.allocated ? 'over' : 'saving';
+  if (b.spent > b.allocated) return 'over';
+  if (props.pace !== null && b.allocated > 0 && used(b) > props.pace + 0.1) return 'ahead';
+  return 'ok';
+}
+const fill = (b: Budget) => ({ over: '#f43f5e', ahead: '#f59e0b', ok: b.color ?? '#10b981', saving: b.color ?? '#10b981' })[state(b)];
+const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.account(b.account_id)?.balance! <= 0);
 </script>
 
 <template>
-  <ul class="space-y-4">
+  <ul class="space-y-5">
     <li v-for="b in budgets" :key="b.account_id">
-      <div class="mb-1 flex items-baseline justify-between gap-3 text-sm">
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4">
         <div class="min-w-0">
-          <span class="font-medium text-slate-800">{{ b.account_name }}</span>
-          <span class="ml-1.5 truncate text-xs text-slate-500">{{ b.label }}</span>
+          <p class="flex items-center gap-2 text-[13px] font-semibold">
+            <span class="dot" :style="{ background: b.color ?? '#8a8a8a' }" />
+            <span class="truncate">{{ b.account_name }}</span>
+          </p>
+          <p v-if="b.label !== b.account_name" class="mt-0.5 truncate pl-4 text-xs text-muted" :title="b.label">{{ b.label }}</p>
         </div>
-        <div class="shrink-0 text-right num">
-          <span class="text-slate-900">{{ ref$.money(b.spent, b.currency) }}</span>
-          <span class="text-slate-500"> / {{ ref$.money(b.allocated, b.currency) }}</span>
-        </div>
+        <p class="num text-right text-[13px] whitespace-nowrap">
+          <span class="font-semibold">{{ ref$.money(b.spent, b.currency) }}</span>
+          <span class="text-faint"> / {{ ref$.money(b.allocated, b.currency) }}</span>
+        </p>
       </div>
-      <div class="relative h-2.5 rounded-full bg-slate-100" :title="`${Math.round(pct(b) * 100)}% used`">
+
+      <div class="relative mt-2 h-2 rounded-full bg-ink/[0.06]" :title="`${Math.round(used(b) * 100)}% used`">
+        <div class="h-full rounded-full transition-[width] duration-500" :style="{ width: `${Math.min(1, used(b)) * 100}%`, background: fill(b) }" />
         <div
-          class="h-full rounded-full transition-[width]"
-          :style="{ width: `${pct(b) * 100}%`, background: over(b) ? '#dc3c3d' : (b.color ?? '#257de0') }"
-        />
-        <div
-          v-if="pace !== null && b.kind !== 'savings' && b.kind !== 'investment'"
-          class="absolute -top-0.5 h-3.5 w-0.5 rounded bg-slate-500"
+          v-if="pace !== null && !isSaving(b)"
+          class="absolute -top-1 h-4 w-[2px] rounded-full bg-ink/60 ring-2 ring-surface"
           :style="{ left: `calc(${pace * 100}% - 1px)` }"
-          title="Even-pace marker: where spending would be if spread evenly over the cycle"
+          title="Even pace: where spending would be if spread evenly across the cycle"
         />
       </div>
-      <p class="mt-1 text-xs num" :class="over(b) ? 'font-medium text-red-700' : 'text-slate-500'">
-        <template v-if="over(b)">⚠ Over by {{ ref$.money(-b.remaining, b.currency) }}</template>
-        <template v-else>
-          {{ ref$.money(b.remaining, b.currency) }} left
-          <span v-if="ahead(b, pace)" class="text-amber-700">· ▲ spending ahead of pace</span>
-        </template>
-      </p>
+
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-xs">
+        <p class="num flex items-center gap-1" :class="{ 'font-semibold text-bad-ink': state(b) === 'over', 'font-semibold text-warn-ink': state(b) === 'ahead', 'text-muted': state(b) === 'ok' || state(b) === 'saving' }">
+          <template v-if="state(b) === 'over'"><AppIcon name="alert" :size="13" />Over by {{ ref$.money(-b.remaining, b.currency) }}</template>
+          <template v-else-if="state(b) === 'ahead'"><AppIcon name="up" :size="13" />Ahead of pace · {{ ref$.money(b.remaining, b.currency) }} left</template>
+          <template v-else-if="state(b) === 'saving'">{{ ref$.money(b.allocated - b.spent, b.currency) }} saved this cycle</template>
+          <template v-else>{{ ref$.money(b.remaining, b.currency) }} left</template>
+        </p>
+        <button v-if="lowWallet(b)" class="shrink-0 rounded-md px-1.5 py-0.5 font-semibold text-ink-2 hover:bg-hover max-sm:py-2" @click="$emit('topUp', b.account_id)">
+          Top up →
+        </button>
+      </div>
     </li>
-    <li v-if="!budgets.length" class="text-sm text-slate-500">No allocations in this cycle.</li>
   </ul>
 </template>

@@ -6,6 +6,10 @@ import { all, db, run, tx } from '../db/index.js';
 import { today } from '../lib/dates.js';
 import { badRequest } from '../lib/http.js';
 import { asObject } from '../lib/validate.js';
+import { updateSettings } from '../services/settings.js';
+
+const stamp = (kind: 'sqlite' | 'json') =>
+  updateSettings({ last_backup_at: new Date().toISOString(), last_backup_kind: kind });
 
 /** Parent tables first (insert order); delete in reverse. */
 const TABLES = ['settings', 'currencies', 'accounts', 'categories', 'allocation_rules', 'cycles', 'transactions', 'cycle_allocations'];
@@ -17,6 +21,7 @@ export default async function backupRoutes(app: FastifyInstance) {
     db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
     const buf = await fs.promises.readFile(file);
     await fs.promises.unlink(file).catch(() => {});
+    stamp('sqlite');
     reply.header('Content-Type', 'application/vnd.sqlite3');
     reply.header('Content-Disposition', `attachment; filename="finance-${today()}.db"`);
     return reply.send(buf);
@@ -25,6 +30,7 @@ export default async function backupRoutes(app: FastifyInstance) {
   app.get('/backup/json', async (_r, reply) => {
     const data: Record<string, unknown[]> = {};
     for (const t of TABLES) data[t] = all(`SELECT * FROM ${t}`);
+    stamp('json');
     reply.header('Content-Disposition', `attachment; filename="finance-${today()}.json"`);
     return { app: 'salary-flow', version: 1, exported_at: new Date().toISOString(), data };
   });
@@ -54,6 +60,7 @@ export default async function backupRoutes(app: FastifyInstance) {
       }
       const bad = all('PRAGMA foreign_key_check');
       if (bad.length) throw badRequest(`Restore aborted: ${bad.length} broken foreign key reference(s)`);
+      updateSettings({ last_restore_at: new Date().toISOString() });
     });
     return { restored: counts };
   });

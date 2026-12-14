@@ -40,6 +40,10 @@ export class Fx {
     return this.round((amount / this.currency(from).per_base) * this.currency(to).per_base, to);
   }
 
+  snapshot() {
+    return { base: this.base, per_base: Object.fromEntries([...this.map.values()].map((c) => [c.code, c.per_base])) };
+  }
+
   /** Base-currency value, rounded to 2dp for reporting. */
   toBase(amount: number, from: string): number {
     const v = (amount / this.currency(from).per_base) * this.currency(this.base).per_base;

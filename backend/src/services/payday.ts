@@ -127,9 +127,17 @@ export function runPayday(input: PaydayInput): number {
     );
 
     const cycleId = run(
-      `INSERT INTO cycles (start_date, end_date, salary_amount, salary_currency, income_account_id, note)
-       VALUES (:start, :end, :amount, :cur, :acct, :note)`,
-      { start: input.date, end, amount: plan.amount, cur: plan.currency, acct: input.account_id, note: input.note },
+      `INSERT INTO cycles (start_date, end_date, salary_amount, salary_currency, income_account_id, note, rates)
+       VALUES (:start, :end, :amount, :cur, :acct, :note, :rates)`,
+      {
+        start: input.date,
+        end,
+        amount: plan.amount,
+        cur: plan.currency,
+        acct: input.account_id,
+        note: input.note,
+        rates: JSON.stringify(fx.snapshot()),
+      },
     ).id;
 
     const salaryCat = get<{ id: number }>(
@@ -208,10 +216,36 @@ export interface Cycle {
   income_account_id: number;
   note: string | null;
   created_at: string;
+  rates: string | null;
 }
 
-export function listCycles(): Cycle[] {
-  return all<Cycle>('SELECT * FROM cycles ORDER BY start_date DESC');
+/** Cycle history with per-cycle spending, savings and the rate snapshot taken on payday. */
+export function listCycles() {
+  const fx = new Fx();
+  const cycles = all<Cycle>('SELECT * FROM cycles ORDER BY start_date DESC');
+  const spent = all<{ id: number; currency: string; total: number }>(`
+    SELECT c.id, a.currency, SUM(t.amount) AS total
+    FROM cycles c
+    JOIN transactions t ON t.kind = 'expense' AND t.date BETWEEN c.start_date AND c.end_date
+    JOIN accounts a ON a.id = t.account_id
+    GROUP BY c.id, a.currency`);
+  const saved = all<{ id: number; currency: string; total: number }>(`
+    SELECT ca.cycle_id AS id, a.currency, SUM(ca.to_amount) AS total
+    FROM cycle_allocations ca JOIN accounts a ON a.id = ca.account_id
+    WHERE a.kind IN ('savings', 'investment')
+    GROUP BY ca.cycle_id, a.currency`);
+  const sum = (rows: typeof spent, id: number) =>
+    Math.round(rows.filter((r) => r.id === id).reduce((s, r) => s + fx.toBase(r.total, r.currency), 0) * 100) / 100;
+  return cycles.map((c) => {
+    const { rates, ...rest } = c;
+    return {
+      ...rest,
+      rates: rates ? (JSON.parse(rates) as ReturnType<Fx['snapshot']>) : null,
+      salary_base: fx.toBase(c.salary_amount, c.salary_currency),
+      spent_base: sum(spent, c.id),
+      saved_base: sum(saved, c.id),
+    };
+  });
 }
 
 export function currentCycle(): Cycle | undefined {

@@ -1,85 +1,194 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import AppIcon from './AppIcon.vue';
 import BaseModal from './BaseModal.vue';
 import { api } from '@/lib/api';
 import { todayISO } from '@/lib/format';
+import { applyToBalances, deleteWithUndo, txBody } from '@/lib/txActions';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
-import type { TxKind } from '@/types';
+import type { Transaction, TxKind } from '@/types';
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
 const editing = ui.editing;
+const preset = ui.preset;
 
-const LAST_ACCOUNT = 'sf:lastAccount';
-const kind = ref<TxKind>(editing?.kind ?? 'expense');
-const amount = ref<string>(editing ? String(editing.amount) : '');
-const accountId = ref<number | null>(editing?.account_id ?? (Number(localStorage.getItem(LAST_ACCOUNT)) || null));
-const toAccountId = ref<number | null>(editing?.to_account_id ?? null);
+// ------------------------------------------------------------ remembered defaults
+const lastKey = (k: TxKind, field: string) => `sf:last:${k}:${field}`;
+const remembered = (k: TxKind, field: string) => Number(localStorage.getItem(lastKey(k, field))) || null;
+const exists = (id: number | null | undefined): id is number => !!id && ref$.activeAccounts.some((a) => a.id === id);
+const incomeAcct = () => ref$.settings?.default_income_account_id ?? ref$.activeAccounts[0]?.id ?? null;
+const spendAcct = () => ref$.activeAccounts.find((a) => a.kind === 'wallet' || a.kind === 'cash')?.id ?? ref$.activeAccounts[0]?.id ?? null;
+
+function defaultsFor(k: TxKind) {
+  const pick = (id: number | null, fallback: number | null) => (exists(id) ? id : fallback);
+  if (k === 'expense') return { from: pick(remembered(k, 'account'), spendAcct()), to: null };
+  if (k === 'income') return { from: pick(remembered(k, 'account'), incomeAcct()), to: null };
+  const from = pick(remembered(k, 'account'), incomeAcct());
+  const to = pick(remembered(k, 'to'), ref$.activeAccounts.find((a) => a.id !== from)?.id ?? null);
+  return { from, to: to === from ? null : to };
+}
+
+// ------------------------------------------------------------ recent notes (quick chips)
+interface RecentNote {
+  note: string;
+  kind: TxKind;
+  category_id: number | null;
+}
+const RECENT = 'sf:recentNotes';
+const recentNotes = ref<RecentNote[]>(JSON.parse(localStorage.getItem(RECENT) ?? '[]'));
+function rememberNote(n: RecentNote) {
+  if (!n.note) return;
+  const list = [n, ...recentNotes.value.filter((r) => !(r.note.toLowerCase() === n.note.toLowerCase() && r.kind === n.kind))].slice(0, 24);
+  localStorage.setItem(RECENT, JSON.stringify(list));
+}
+const catByName = (name: string) => ref$.categories.find((c) => c.name === name)?.id ?? null;
+const STARTERS: RecentNote[] = [
+  { note: 'Coffee', kind: 'expense', category_id: catByName('Food & Groceries') },
+  { note: 'Lunch', kind: 'expense', category_id: catByName('Food & Groceries') },
+  { note: 'Fuel', kind: 'expense', category_id: catByName('Transport') },
+  { note: 'Tuk-tuk / PassApp', kind: 'expense', category_id: catByName('Transport') },
+  { note: 'Groceries', kind: 'expense', category_id: catByName('Food & Groceries') },
+  { note: 'Phone top-up', kind: 'expense', category_id: catByName('Utilities') },
+];
+
+// ------------------------------------------------------------ form state
+const startKind: TxKind = editing?.kind ?? preset?.kind ?? 'expense';
+const init = editing ? { from: editing.account_id, to: editing.to_account_id } : defaultsFor(startKind);
+const kind = ref<TxKind>(startKind);
+const amount = ref<string>(editing ? String(editing.amount) : preset?.amount ? String(preset.amount) : '');
+const accountId = ref<number | null>(exists(preset?.account_id) ? preset!.account_id! : init.from);
+const toAccountId = ref<number | null>(exists(preset?.to_account_id) ? preset!.to_account_id! : init.to);
+if (toAccountId.value === accountId.value) accountId.value = ref$.activeAccounts.find((a) => a.id !== toAccountId.value)?.id ?? null;
 const toAmount = ref<string>(editing?.to_amount != null ? String(editing.to_amount) : '');
 const toAmountTouched = ref(!!editing && editing.kind === 'transfer');
-const categoryId = ref<number | null>(editing?.category_id ?? null);
+const categoryId = ref<number | null>(editing?.category_id ?? (startKind === 'income' ? catByName('Salary') : null));
 const date = ref(editing?.date ?? todayISO());
-const note = ref(editing?.note ?? '');
+const note = ref(editing?.note ?? preset?.note ?? '');
 const saving = ref(false);
+const keepOpen = ref(false);
 const amountInput = ref<HTMLInputElement>();
-
-if (!ref$.activeAccounts.some((a) => a.id === accountId.value)) accountId.value = ref$.activeAccounts[0]?.id ?? null;
 
 const account = computed(() => ref$.account(accountId.value));
 const toAccount = computed(() => ref$.account(toAccountId.value));
+const currency = computed(() => account.value?.currency ?? ref$.base);
 const categories = computed(() => (kind.value === 'income' ? ref$.incomeCategories : ref$.expenseCategories));
+const decimals = computed(() => ref$.currencyMap.get(currency.value)?.decimals ?? 2);
 const crossCurrency = computed(
-  () => kind.value === 'transfer' && account.value && toAccount.value && account.value.currency !== toAccount.value.currency,
+  () => kind.value === 'transfer' && !!account.value && !!toAccount.value && account.value.currency !== toAccount.value.currency,
 );
+const value = computed(() => Number(amount.value) || 0);
 
-function convert(v: number, from: string, to: string) {
-  const f = ref$.currencyMap.get(from);
-  const t = ref$.currencyMap.get(to);
-  if (!f || !t) return v;
-  const factor = 10 ** t.decimals;
-  return Math.round((v / f.per_base) * t.per_base * factor) / factor;
+const presetAmounts = computed(() => {
+  const perBase = ref$.currencyMap.get(currency.value)?.per_base ?? 1;
+  // Whole-unit currencies with large per-base rates (riel) get riel-sized chips.
+  return perBase >= 100 ? [2000, 5000, 10000, 20000, 50000] : [2, 5, 10, 20, 50];
+});
+const noteChips = computed(() => {
+  const mine = recentNotes.value.filter((r) => r.kind === kind.value);
+  const pool = kind.value === 'expense' ? [...mine, ...STARTERS.filter((s) => !mine.some((m) => m.note.toLowerCase() === s.note.toLowerCase()))] : mine;
+  return pool.slice(0, 6);
+});
+function useNote(r: RecentNote) {
+  note.value = r.note;
+  if (r.category_id && kind.value !== 'transfer' && categories.value.some((c) => c.id === r.category_id)) categoryId.value = r.category_id;
 }
 
-// Suggest converted amount for cross-currency transfers until the user overrides it.
+// ------------------------------------------------------------ instant feedback
+const balanceAfter = computed(() => {
+  const a = account.value;
+  if (!a || !value.value) return null;
+  const prior = editing && editing.account_id === a.id ? (editing.kind === 'income' ? -editing.amount : editing.amount) : 0;
+  return kind.value === 'income' ? a.balance + prior + value.value : a.balance + prior - value.value;
+});
+const secondaryEquivalent = computed(() => {
+  if (!value.value) return null;
+  const other = currency.value === ref$.base ? ref$.secondary : ref$.base;
+  return other ? ref$.money(ref$.convert(value.value, currency.value, other), other) : null;
+});
+/** How this expense changes the dashboard's safe-to-spend/day. */
+const safeImpact = computed(() => {
+  const s = ref$.summary;
+  const a = account.value;
+  if (kind.value !== 'expense' || !s || !a || !value.value || s.period.days_left <= 0) return null;
+  if (a.kind === 'savings' || a.kind === 'investment') return null;
+  if (date.value < s.cycle.start_date || date.value > s.cycle.end_date) return null;
+  const prior = editing?.kind === 'expense' ? ref$.convert(editing.amount, editing.currency, s.base_currency) : 0;
+  const cost = ref$.convert(value.value, a.currency, s.base_currency) - prior;
+  const after = Math.max(0, s.totals.spendable_remaining_base - cost) / s.period.days_left;
+  return { before: s.totals.safe_daily_base, after, base: s.base_currency, big: after < s.totals.safe_daily_base * 0.85 };
+});
+
 watch([amount, accountId, toAccountId], () => {
   if (!crossCurrency.value || toAmountTouched.value) return;
-  const v = Number(amount.value);
-  toAmount.value = v > 0 ? String(convert(v, account.value!.currency, toAccount.value!.currency)) : '';
+  toAmount.value = value.value > 0 ? String(ref$.convert(value.value, account.value!.currency, toAccount.value!.currency)) : '';
 });
 watch(kind, (k) => {
-  if (categoryId.value && !categories.value.some((c) => c.id === categoryId.value)) categoryId.value = null;
-  if (k === 'transfer' && !toAccountId.value)
+  if (!editing) {
+    const d = defaultsFor(k);
+    accountId.value = d.from;
+    toAccountId.value = d.to;
+  } else if (k === 'transfer' && !toAccountId.value) {
     toAccountId.value = ref$.activeAccounts.find((a) => a.id !== accountId.value)?.id ?? null;
+  }
+  if (categoryId.value && !categories.value.some((c) => c.id === categoryId.value)) categoryId.value = null;
+  if (k === 'income' && !categoryId.value) categoryId.value = catByName('Salary');
+  toAmountTouched.value = false;
+  nextTick(() => amountInput.value?.focus());
 });
 
 const canSave = computed(
-  () =>
-    Number(amount.value) > 0 &&
-    accountId.value &&
-    (kind.value !== 'transfer' || (toAccountId.value && toAccountId.value !== accountId.value)),
+  () => value.value > 0 && !!accountId.value && (kind.value !== 'transfer' || (!!toAccountId.value && toAccountId.value !== accountId.value)),
 );
 
+// ------------------------------------------------------------ save with undo
 async function save() {
   if (!canSave.value || saving.value) return;
   saving.value = true;
   const body: Record<string, unknown> = {
     kind: kind.value,
-    amount: Number(amount.value),
+    amount: value.value,
     account_id: accountId.value,
     date: date.value,
-    note: note.value || null,
+    note: note.value.trim() || null,
     category_id: kind.value === 'transfer' ? null : categoryId.value,
     to_account_id: kind.value === 'transfer' ? toAccountId.value : null,
   };
   if (crossCurrency.value && toAmount.value) body.to_amount = Number(toAmount.value);
+  const previous = editing ? { ...editing } : null;
   try {
-    if (editing) await api.put(`/transactions/${editing.id}`, body);
-    else await api.post('/transactions', body);
-    localStorage.setItem(LAST_ACCOUNT, String(accountId.value));
-    ui.toast(editing ? 'Transaction updated' : 'Transaction added');
+    const saved = editing
+      ? await api.put<Transaction>(`/transactions/${editing.id}`, body)
+      : await api.post<Transaction>('/transactions', body);
+    // Optimistic: move cached balances now; the refetch below reconciles.
+    if (previous) applyToBalances(previous, -1);
+    applyToBalances(saved, 1);
+    localStorage.setItem(lastKey(kind.value, 'account'), String(accountId.value));
+    if (kind.value === 'transfer') localStorage.setItem(lastKey('transfer', 'to'), String(toAccountId.value));
+    rememberNote({ note: note.value.trim(), kind: kind.value, category_id: kind.value === 'transfer' ? null : categoryId.value });
     ui.changed();
-    ui.closeQuickAdd();
+    ref$.reloadAccounts();
+    ref$.reloadCycles();
+
+    const label = previous ? 'Changes saved' : `${kindLabel[kind.value]} added · ${ref$.money(saved.amount, saved.currency)}`;
+    ui.toast(label, 'ok', {
+      label: 'Undo',
+      run: async () => {
+        if (previous) await api.put(`/transactions/${previous.id}`, txBody(previous));
+        else await api.del(`/transactions/${saved.id}`);
+        ui.changed();
+        await Promise.all([ref$.reloadAccounts(), ref$.reloadCycles()]);
+        ui.toast(previous ? 'Edit undone' : 'Removed');
+      },
+    });
+
+    if (keepOpen.value && !editing) {
+      amount.value = '';
+      note.value = '';
+      toAmountTouched.value = false;
+      nextTick(() => amountInput.value?.focus());
+    } else ui.closeQuickAdd();
   } catch (e) {
     ui.fail(e);
   } finally {
@@ -88,12 +197,12 @@ async function save() {
 }
 
 async function remove() {
-  if (!editing || !confirm('Delete this transaction?')) return;
+  if (!editing) return;
+  const t = editing;
+  ui.closeQuickAdd();
   try {
-    await api.del(`/transactions/${editing.id}`);
-    ui.toast('Transaction deleted');
-    ui.changed();
-    ui.closeQuickAdd();
+    await deleteWithUndo(t);
+    ref$.reloadCycles();
   } catch (e) {
     ui.fail(e);
   }
@@ -101,75 +210,120 @@ async function remove() {
 
 onMounted(() => nextTick(() => amountInput.value?.focus()));
 
-const kinds: { value: TxKind; label: string }[] = [
-  { value: 'expense', label: 'Expense' },
-  { value: 'income', label: 'Income' },
-  { value: 'transfer', label: 'Transfer' },
-];
+const kindLabel: Record<TxKind, string> = { expense: 'Expense', transfer: 'Transfer', income: 'Income' };
+const kinds: TxKind[] = ['expense', 'transfer', 'income'];
+const kindHint: Record<TxKind, string> = {
+  expense: 'Money leaving your wallets — counts toward budgets.',
+  transfer: 'Moves money between your own wallets — never counted as spending.',
+  income: 'Salary, bonus or any money coming in.',
+};
 </script>
 
 <template>
-  <BaseModal :title="editing ? 'Edit transaction' : 'Quick add'" @close="ui.closeQuickAdd()">
+  <BaseModal :title="editing ? 'Edit transaction' : 'Quick add'" :subtitle="kindHint[kind]" @close="ui.closeQuickAdd()">
     <form class="space-y-4" @submit.prevent="save">
-      <div class="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1" role="radiogroup" aria-label="Type">
+      <div class="segmented grid w-full grid-cols-3" role="radiogroup" aria-label="Transaction type">
         <button
           v-for="k in kinds"
-          :key="k.value"
+          :key="k"
           type="button"
           role="radio"
-          :aria-checked="kind === k.value"
-          class="rounded-md py-1.5 text-sm font-medium transition"
-          :class="kind === k.value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
-          @click="kind = k.value"
+          class="seg inline-flex items-center justify-center gap-1.5 max-sm:h-10"
+          :aria-checked="kind === k"
+          @click="kind = k"
         >
-          {{ k.label }}
+          <AppIcon v-if="k === 'transfer'" name="swap" :size="14" />
+          {{ k === 'income' ? 'Income' : kindLabel[k] }}
         </button>
       </div>
 
+      <!-- amount -->
       <div>
         <label class="label" for="qa-amount">Amount</label>
-        <div class="relative">
+        <div class="flex items-center rounded-xl border border-line-strong bg-surface px-3.5 focus-within:border-ink focus-within:ring-3 focus-within:ring-ink/8">
           <input
             id="qa-amount"
             ref="amountInput"
             v-model="amount"
-            class="input pr-16 text-2xl font-semibold num"
+            class="num h-14 w-full min-w-0 bg-transparent text-[28px] font-semibold outline-none placeholder:text-faint"
             type="number"
-            inputmode="decimal"
+            :inputmode="decimals === 0 ? 'numeric' : 'decimal'"
             min="0"
-            :step="account && ref$.currencyMap.get(account.currency)?.decimals === 0 ? 100 : 0.01"
+            :step="decimals === 0 ? 100 : 0.01"
             placeholder="0"
             required
           />
-          <span class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-sm font-medium text-slate-500">
-            {{ account?.currency }}
-          </span>
+          <span class="num shrink-0 rounded-md bg-canvas px-2 py-1 text-xs font-semibold text-ink-2">{{ currency }}</span>
         </div>
+        <div class="-mx-1 mt-2 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]">
+          <button
+            v-for="p in presetAmounts"
+            :key="p"
+            type="button"
+            class="num h-8 shrink-0 rounded-lg border border-line-strong px-2.5 text-xs font-semibold text-ink-2 transition hover:border-ink/40 hover:text-ink max-sm:h-10 max-sm:px-3"
+            :class="value === p ? '!border-ink bg-ink !text-white' : ''"
+            @click="amount = String(p)"
+          >
+            {{ ref$.money(p, currency) }}
+          </button>
+        </div>
+        <p class="mt-2 flex min-h-4 flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted">
+          <span v-if="secondaryEquivalent" class="num">≈ {{ secondaryEquivalent }}</span>
+          <span v-else />
+          <span v-if="balanceAfter !== null && account" class="truncate">
+            {{ account.name }} after
+            <b class="num" :class="balanceAfter < 0 ? 'text-bad-ink' : 'text-ink'">{{ ref$.money(balanceAfter, account.currency) }}</b>
+          </span>
+        </p>
+        <p
+          v-if="safeImpact"
+          class="mt-2 flex items-center gap-2 rounded-lg px-3 py-2 text-xs"
+          :class="safeImpact.big ? 'bg-warn/10 text-warn-ink' : 'bg-canvas text-ink-2'"
+        >
+          <AppIcon :name="safeImpact.big ? 'alert' : 'sparkle'" :size="14" />
+          <span>
+            Safe to spend / day
+            <b class="num">{{ ref$.money(safeImpact.before, safeImpact.base) }}</b> →
+            <b class="num">{{ ref$.money(safeImpact.after, safeImpact.base) }}</b>
+          </span>
+        </p>
       </div>
 
-      <div class="grid gap-3" :class="kind === 'transfer' ? 'grid-cols-2' : 'grid-cols-1'">
-        <div>
-          <label class="label" for="qa-account">{{ kind === 'transfer' ? 'From' : 'Account' }}</label>
+      <!-- accounts -->
+      <div v-if="kind === 'transfer'" class="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
+        <div class="min-w-0">
+          <label class="label" for="qa-account">From</label>
           <select id="qa-account" v-model="accountId" class="input">
-            <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.currency }})</option>
+            <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
         </div>
-        <div v-if="kind === 'transfer'">
+        <button type="button" class="btn-icon mb-0.5 max-sm:h-11 max-sm:w-11" aria-label="Swap direction" @click="[accountId, toAccountId] = [toAccountId, accountId]">
+          <AppIcon name="swap" />
+        </button>
+        <div class="min-w-0">
           <label class="label" for="qa-to">To</label>
           <select id="qa-to" v-model="toAccountId" class="input">
-            <option v-for="a in ref$.activeAccounts.filter((x) => x.id !== accountId)" :key="a.id" :value="a.id">
-              {{ a.name }} ({{ a.currency }})
-            </option>
+            <option v-for="a in ref$.activeAccounts.filter((x) => x.id !== accountId)" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
         </div>
       </div>
-
-      <div v-if="crossCurrency">
-        <label class="label" for="qa-toamt">Received in {{ toAccount!.name }} ({{ toAccount!.currency }})</label>
-        <input id="qa-toamt" v-model="toAmount" class="input num" type="number" min="0" step="any" @input="toAmountTouched = true" />
-        <p class="mt-1 text-xs text-slate-500">Pre-filled from your exchange rate. Edit it if the actual rate was different.</p>
+      <div v-else>
+        <label class="label" for="qa-account">{{ kind === 'income' ? 'Received into' : 'Paid from' }}</label>
+        <select id="qa-account" v-model="accountId" class="input">
+          <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
+        </select>
       </div>
 
+      <div v-if="crossCurrency" class="rounded-xl bg-canvas p-3">
+        <label class="label" for="qa-toamt">Received in {{ toAccount!.name }}</label>
+        <div class="flex items-center gap-2">
+          <input id="qa-toamt" v-model="toAmount" class="input num" type="number" inputmode="decimal" min="0" step="any" @input="toAmountTouched = true" />
+          <span class="num shrink-0 text-xs font-semibold text-ink-2">{{ toAccount!.currency }}</span>
+        </div>
+        <p class="hint">Pre-filled at <span class="num">{{ ref$.rateLabel() }}</span>. Change it if the money changer gave a different rate.</p>
+      </div>
+
+      <!-- category -->
       <div v-if="kind !== 'transfer'">
         <span class="label">Category</span>
         <div class="flex flex-wrap gap-1.5">
@@ -177,36 +331,53 @@ const kinds: { value: TxKind; label: string }[] = [
             v-for="c in categories"
             :key="c.id"
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition"
-            :class="categoryId === c.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 text-slate-700 hover:border-slate-400'"
+            class="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition max-sm:h-9 max-sm:px-3"
+            :class="categoryId === c.id ? 'border-ink bg-ink text-white' : 'border-line-strong text-ink-2 hover:border-ink/40'"
             :aria-pressed="categoryId === c.id"
             @click="categoryId = categoryId === c.id ? null : c.id"
           >
-            <span class="h-2 w-2 rounded-full" :style="{ background: c.color ?? '#8a8a8a' }" />
+            <span class="dot" :style="{ background: c.color ?? '#8a8a8a' }" />
             {{ c.name }}
           </button>
         </div>
       </div>
 
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-[minmax(0,9.5rem)_1fr] gap-3">
         <div>
           <label class="label" for="qa-date">Date</label>
-          <input id="qa-date" v-model="date" class="input" type="date" required />
+          <input id="qa-date" v-model="date" class="input num" type="date" required />
         </div>
-        <div>
+        <div class="min-w-0">
           <label class="label" for="qa-note">Note</label>
           <input id="qa-note" v-model="note" class="input" type="text" maxlength="500" placeholder="Optional" />
         </div>
       </div>
+      <div v-if="noteChips.length && !editing" class="-mt-2 flex flex-wrap gap-1.5">
+        <button
+          v-for="r in noteChips"
+          :key="r.note"
+          type="button"
+          class="h-7 rounded-md bg-canvas px-2 text-xs font-medium text-ink-2 transition hover:bg-ink/8 max-sm:h-9"
+          @click="useNote(r)"
+        >
+          {{ r.note }}
+        </button>
+      </div>
 
-      <p v-if="editing?.cycle_id" class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-        This was created by a payday split. Editing it changes balances but not the cycle's recorded allocation.
+      <p v-if="editing?.cycle_id" class="flex gap-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn-ink">
+        <AppIcon name="alert" class="mt-px" />
+        Created by a payday split. Editing changes balances but not the cycle's recorded allocation.
       </p>
 
-      <div class="flex items-center justify-between gap-2 pt-1">
-        <button v-if="editing" type="button" class="btn-danger" @click="remove">Delete</button>
-        <span v-else class="hidden text-xs text-slate-400 sm:block">Press <kbd class="rounded border px-1">Enter</kbd> to save</span>
-        <button type="submit" class="btn-primary min-w-28" :disabled="!canSave || saving">{{ saving ? 'Saving…' : 'Save' }}</button>
+      <!-- sticky footer keeps the primary action in the thumb zone on mobile -->
+      <div class="sticky -bottom-5 -mx-5 flex items-center justify-between gap-2 border-t border-line bg-surface px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+        <button v-if="editing" type="button" class="btn-danger -ml-2 max-sm:h-11" @click="remove"><AppIcon name="trash" />Delete</button>
+        <label v-else class="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-semibold text-ink-2 sm:min-h-0">
+          <input v-model="keepOpen" type="checkbox" class="h-4 w-4 accent-ink" /> Add another
+        </label>
+        <button type="submit" class="btn-primary min-w-32 max-sm:h-11 max-sm:flex-1" :disabled="!canSave || saving">
+          {{ saving ? 'Saving…' : editing ? 'Save changes' : `Save ${kindLabel[kind].toLowerCase()}` }}
+        </button>
       </div>
     </form>
   </BaseModal>

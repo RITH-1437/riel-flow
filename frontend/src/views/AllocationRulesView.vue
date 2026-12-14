@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
+import AppIcon from '@/components/AppIcon.vue';
 import BaseModal from '@/components/BaseModal.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import SkeletonBlock from '@/components/SkeletonBlock.vue';
 import { api } from '@/lib/api';
 import { longDate, shortDate, todayISO } from '@/lib/format';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
-import type { Cycle, Rule, SplitPlan } from '@/types';
+import type { CycleListItem, Rule, SplitPlan } from '@/types';
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
 const route = useRoute();
 
-// ------------------------------------------------------------ payday
-const showPayday = ref(route.query.payday === '1');
+// ------------------------------------------------------------ simulator
 const pay = reactive({
   amount: String(ref$.settings?.default_salary_amount || ''),
   account_id: ref$.settings?.default_income_account_id ?? ref$.activeAccounts[0]?.id ?? null,
@@ -22,8 +23,9 @@ const pay = reactive({
   note: '',
 });
 const plan = ref<SplitPlan | null>(null);
-const running = ref(false);
 const previewing = ref(false);
+const confirming = ref(route.query.payday === '1');
+const running = ref(false);
 
 async function preview() {
   if (!(Number(pay.amount) > 0) || !pay.account_id) return (plan.value = null);
@@ -42,20 +44,34 @@ watch(
   () => [pay.amount, pay.account_id, ref$.rules],
   () => {
     clearTimeout(t);
-    t = setTimeout(preview, 250);
+    t = setTimeout(preview, 200);
   },
   { immediate: true, deep: true },
 );
+
+const incomeAccount = computed(() => ref$.account(pay.account_id));
+const lineFor = (r: Rule) => plan.value?.lines.find((l) => l.rule_id === r.id);
+const allocatedPct = computed(() => (plan.value && plan.value.amount ? (plan.value.amount - plan.value.unallocated) / plan.value.amount : 0));
+const percentTotal = computed(() => ref$.rules.filter((r) => r.active && r.method === 'percent').reduce((s, r) => s + r.value, 0));
+const segments = computed(() =>
+  (plan.value?.lines ?? []).map((l) => ({
+    key: l.rule_id,
+    name: l.rule_name,
+    width: plan.value!.amount ? (l.amount / plan.value!.amount) * 100 : 0,
+    color: ref$.account(l.account_id)?.color ?? '#94a3b8',
+  })),
+);
+const transfers = computed(() => plan.value?.lines.filter((l) => !l.stays_in_income_account).length ?? 0);
+const secondaryOf = (code: string) => (code === ref$.base ? ref$.secondary : ref$.base);
 
 async function runPayday() {
   running.value = true;
   try {
     await api.post('/payday', { amount: Number(pay.amount), account_id: pay.account_id, date: pay.date, note: pay.note || undefined });
-    ui.toast('Payday recorded and split 🎉');
-    showPayday.value = false;
+    ui.toast(`Payday recorded · ${transfers.value} transfers posted`);
+    confirming.value = false;
     ui.changed();
-    loadCycles();
-    ref$.reloadAccounts();
+    await Promise.all([ref$.reloadCycles(), ref$.reloadAccounts()]);
   } catch (e) {
     ui.fail(e);
   } finally {
@@ -64,8 +80,6 @@ async function runPayday() {
 }
 
 // ------------------------------------------------------------ rules
-const percentTotal = computed(() => ref$.rules.filter((r) => r.active && r.method === 'percent').reduce((s, r) => s + r.value, 0));
-
 interface RuleForm {
   id?: number;
   name: string;
@@ -82,11 +96,9 @@ function editRule(r?: Rule) {
     ? { id: r.id, name: r.name, method: r.method, value: String(r.value), currency: r.currency ?? r.account_currency, target_account_id: r.target_account_id, active: !!r.active }
     : { name: '', method: 'percent', value: '', currency: ref$.base, target_account_id: ref$.activeAccounts[0]?.id ?? null, active: true };
 }
-
 async function reloadRules() {
   ref$.rules = await api.get<Rule[]>('/rules');
 }
-
 async function saveRule() {
   const f = form.value!;
   const body = { name: f.name, method: f.method, value: Number(f.value), currency: f.method === 'fixed' ? f.currency : null, target_account_id: f.target_account_id, active: f.active };
@@ -94,237 +106,313 @@ async function saveRule() {
     if (f.id) await api.put(`/rules/${f.id}`, body);
     else await api.post('/rules', body);
     await reloadRules();
+    ui.toast(f.id ? 'Rule updated' : 'Rule added');
     form.value = null;
   } catch (e) {
     ui.fail(e);
   }
 }
-
 async function deleteRule(r: Rule) {
-  if (!confirm(`Delete rule "${r.name}"? Past paydays keep their recorded split.`)) return;
+  form.value = null;
   try {
     await api.del(`/rules/${r.id}`);
     await reloadRules();
-    form.value = null;
+    ui.toast(`Rule "${r.name}" deleted`, 'ok', {
+      label: 'Undo',
+      run: async () => {
+        await api.post('/rules', { name: r.name, method: r.method, value: r.value, currency: r.currency, target_account_id: r.target_account_id, sort_order: r.sort_order, active: !!r.active });
+        await reloadRules();
+      },
+    });
   } catch (e) {
     ui.fail(e);
   }
 }
-
 async function toggle(r: Rule) {
+  r.active = r.active ? 0 : 1; // optimistic
   try {
-    await api.put(`/rules/${r.id}`, { active: !r.active });
+    await api.put(`/rules/${r.id}`, { active: !!r.active });
     await reloadRules();
   } catch (e) {
+    r.active = r.active ? 0 : 1;
     ui.fail(e);
   }
 }
-
 async function move(i: number, dir: -1 | 1) {
   const ids = ref$.rules.map((r) => r.id);
   const j = i + dir;
   if (j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
+  const prev = ref$.rules;
+  ref$.rules = ids.map((id) => prev.find((r) => r.id === id)!); // optimistic
   try {
     ref$.rules = await api.put<Rule[]>('/rules/order', { ids });
   } catch (e) {
+    ref$.rules = prev;
     ui.fail(e);
   }
 }
-
-const describe = (r: Rule) => (r.method === 'percent' ? `${r.value}% of salary` : ref$.money(r.value, r.currency ?? r.account_currency));
+const describe = (r: Rule) => (r.method === 'percent' ? `${r.value}%` : ref$.money(r.value, r.currency ?? r.account_currency));
 
 // ------------------------------------------------------------ cycles
-const cycles = ref<Cycle[]>([]);
 const cyclesLoaded = ref(false);
-async function loadCycles() {
-  try {
-    cycles.value = await api.get<Cycle[]>('/cycles');
-  } catch (e) {
-    ui.fail(e);
-  } finally {
-    cyclesLoaded.value = true;
-  }
-}
-loadCycles();
-
-async function deleteCycle(c: Cycle) {
-  if (!confirm(`Delete the payday of ${longDate(c.start_date)}? Its salary and split transfers will be removed too.`)) return;
+ref$.reloadCycles().finally(() => (cyclesLoaded.value = true));
+const deletingCycle = ref<CycleListItem | null>(null);
+async function deleteCycle() {
+  const c = deletingCycle.value!;
+  deletingCycle.value = null;
   try {
     await api.del(`/cycles/${c.id}`);
     ui.toast('Payday deleted');
     ui.changed();
-    loadCycles();
+    await Promise.all([ref$.reloadCycles(), ref$.reloadAccounts()]);
   } catch (e) {
     ui.fail(e);
   }
+}
+function cycleRate(c: CycleListItem) {
+  const code = ref$.secondary;
+  const r = code ? c.rates?.per_base[code] : undefined;
+  return r && code ? `${ref$.money(r, code)}` : '—';
 }
 </script>
 
 <template>
   <div class="space-y-5">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h1 class="text-xl font-semibold tracking-tight">Payday &amp; allocation rules</h1>
-      <button v-if="!showPayday" class="btn-primary" @click="showPayday = true">Record payday</button>
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-[22px] font-bold tracking-tight">Payday</h1>
+        <p class="mt-0.5 text-[13px] text-muted">Test your split with any salary, then record it when the money lands.</p>
+      </div>
     </div>
 
-    <!-- Payday -->
-    <section v-if="showPayday" class="card border-emerald-200 ring-1 ring-emerald-100">
-      <div class="mb-4 flex items-center justify-between">
-        <h2 class="card-title">Record payday</h2>
-        <button class="btn-ghost px-2 text-xs" @click="showPayday = false">Cancel</button>
-      </div>
-      <div class="grid gap-5 md:grid-cols-2">
-        <form class="grid grid-cols-2 content-start gap-3" @submit.prevent="runPayday">
-          <div class="col-span-2">
-            <label class="label" for="pay-amount">Net salary received</label>
-            <input id="pay-amount" v-model="pay.amount" class="input text-xl font-semibold num" type="number" min="0" step="any" required />
+    <!-- simulator -->
+    <section class="card">
+      <div class="card-pad grid grid-cols-1 gap-4 border-b border-line md:grid-cols-[minmax(0,1fr)_minmax(0,14rem)_auto] md:items-end">
+        <div>
+          <label class="label" for="sim-amount">Salary to simulate</label>
+          <div class="flex items-center rounded-xl border border-line-strong px-3.5 focus-within:border-ink focus-within:ring-3 focus-within:ring-ink/8">
+            <input id="sim-amount" v-model="pay.amount" class="num h-12 w-full min-w-0 bg-transparent text-[22px] font-semibold outline-none" type="number" inputmode="decimal" min="0" step="any" placeholder="0" />
+            <span class="num shrink-0 rounded-md bg-canvas px-2 py-1 text-xs font-semibold text-ink-2">{{ incomeAccount?.currency }}</span>
           </div>
-          <div>
-            <label class="label" for="pay-acct">Paid into</label>
-            <select id="pay-acct" v-model="pay.account_id" class="input">
-              <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.currency }})</option>
-            </select>
-          </div>
-          <div>
-            <label class="label" for="pay-date">Date</label>
-            <input id="pay-date" v-model="pay.date" class="input" type="date" required />
-          </div>
-          <div class="col-span-2">
-            <label class="label" for="pay-note">Note</label>
-            <input id="pay-note" v-model="pay.note" class="input" placeholder="e.g. December salary + bonus" />
-          </div>
-          <button type="submit" class="btn-primary col-span-2" :disabled="!plan || running">
-            {{ running ? 'Recording…' : 'Record & split' }}
-          </button>
-        </form>
-
-        <div class="rounded-xl bg-slate-50 p-4">
-          <p class="mb-2 text-xs font-medium tracking-wide text-slate-500 uppercase">Split preview</p>
-          <div v-if="previewing && !plan" class="space-y-3" aria-busy="true">
-            <div v-for="i in 6" :key="i" class="flex justify-between">
-              <div class="space-y-1"><SkeletonBlock class="h-3.5 w-28" /><SkeletonBlock class="h-3 w-20" /></div>
-              <SkeletonBlock class="h-3.5 w-14" />
-            </div>
-          </div>
-          <template v-else-if="plan">
-            <table class="w-full text-sm">
-              <tbody>
-                <tr v-for="l in plan.lines" :key="l.rule_id" class="border-b border-slate-200/70">
-                  <td class="py-1.5">
-                    <div class="font-medium">{{ l.account_name }}</div>
-                    <div class="text-xs text-slate-500">{{ l.rule_name }}</div>
-                  </td>
-                  <td class="py-1.5 text-right num">
-                    {{ ref$.money(l.amount, plan.currency) }}
-                    <div v-if="l.account_currency !== plan.currency" class="text-xs text-slate-500">= {{ ref$.money(l.to_amount, l.account_currency) }}</div>
-                  </td>
-                </tr>
-                <tr>
-                  <td class="py-1.5 text-slate-600">Unallocated (stays in {{ ref$.account(plan.income_account_id)?.name }})</td>
-                  <td class="py-1.5 text-right font-medium num">{{ ref$.money(plan.unallocated, plan.currency) }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <ul v-if="plan.warnings.length" class="mt-3 space-y-1 text-xs text-amber-800">
-              <li v-for="w in plan.warnings" :key="w">⚠ {{ w }}</li>
-            </ul>
-          </template>
-          <p v-else class="text-sm text-slate-500">Enter an amount to preview the split.</p>
         </div>
+        <div>
+          <label class="label" for="sim-acct">Paid into</label>
+          <select id="sim-acct" v-model="pay.account_id" class="input h-12">
+            <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
+          </select>
+        </div>
+        <button class="btn-accent h-12 px-5" :disabled="!plan" @click="confirming = true"><AppIcon name="check" />Record payday…</button>
       </div>
-    </section>
 
-    <!-- Rules -->
-    <section class="card">
-      <div class="mb-1 flex items-center justify-between">
-        <h2 class="card-title">Allocation rules</h2>
-        <button class="btn-ghost text-xs" @click="editRule()">+ New rule</button>
+      <!-- allocation meter -->
+      <div class="card-pad border-b border-line">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <p class="flex items-center gap-2 text-[13px] font-semibold">
+            <template v-if="plan && plan.unallocated === 0">
+              <span class="flex h-5 w-5 items-center justify-center rounded-full bg-good text-white"><AppIcon name="check" :size="12" /></span>
+              <span class="num">100%</span> allocated
+            </template>
+            <template v-else-if="plan">
+              <span class="num">{{ Math.round(allocatedPct * 100) }}%</span> allocated
+              <span class="num font-medium text-muted">· {{ ref$.money(plan.unallocated, plan.currency) }} unallocated stays in {{ incomeAccount?.name }}</span>
+            </template>
+            <template v-else><span class="text-muted">Enter a salary to preview the split</span></template>
+          </p>
+          <p class="num text-xs" :class="percentTotal > 100 ? 'font-semibold text-bad-ink' : 'text-muted'">Percent rules total {{ percentTotal }}%</p>
+        </div>
+        <div class="mt-3 flex h-3 gap-[2px] overflow-hidden rounded-full bg-ink/[0.06]" role="img" :aria-label="`${Math.round(allocatedPct * 100)}% of salary allocated`">
+          <div v-for="s in segments" :key="s.key" class="h-full first:rounded-l-full transition-[width] duration-300" :style="{ width: `${s.width}%`, background: s.color }" :title="`${s.name} · ${s.width.toFixed(1)}%`" />
+        </div>
+        <ul v-if="plan?.warnings.length" class="mt-3 space-y-1">
+          <li v-for="w in plan.warnings" :key="w" class="flex items-center gap-1.5 text-xs font-semibold text-warn-ink"><AppIcon name="alert" :size="13" />{{ w }}</li>
+        </ul>
       </div>
-      <p class="mb-3 text-xs text-slate-500">
-        Applied top to bottom on payday. Percent rules take a share of the gross salary; fixed rules take a set amount.
-        Each rule is capped at what's left. Active percentages total
-        <b :class="percentTotal > 100 ? 'text-red-700' : 'text-slate-900'">{{ percentTotal }}%</b>.
-      </p>
-      <ul class="divide-y divide-slate-100">
-        <li v-for="(r, i) in ref$.rules" :key="r.id" class="flex items-center gap-2 py-2.5" :class="r.active ? '' : 'opacity-50'">
-          <div class="flex flex-col">
-            <button class="px-1 text-xs text-slate-400 hover:text-slate-900 disabled:opacity-30" :disabled="i === 0" aria-label="Move up" @click="move(i, -1)">▲</button>
-            <button class="px-1 text-xs text-slate-400 hover:text-slate-900 disabled:opacity-30" :disabled="i === ref$.rules.length - 1" aria-label="Move down" @click="move(i, 1)">▼</button>
+
+      <!-- rules with live amounts -->
+      <div class="flex items-center justify-between px-4 pt-4 sm:px-5">
+        <div>
+          <h2 class="section-title">Allocation rules</h2>
+          <p class="mt-0.5 text-xs text-muted">Run top to bottom. % takes a share of gross salary; fixed takes a set amount. Each is capped at what's left.</p>
+        </div>
+        <button class="btn-secondary shrink-0" @click="editRule()"><AppIcon name="plus" />Rule</button>
+      </div>
+      <ul v-if="ref$.rules.length" class="mt-2 divide-y divide-line px-2 pb-2 sm:px-3">
+        <li v-for="(r, i) in ref$.rules" :key="r.id" class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-lg px-1 py-2 sm:gap-x-4 sm:px-2" :class="r.active ? '' : 'opacity-50'">
+          <div class="flex flex-col text-faint">
+            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-6" :disabled="i === 0" aria-label="Move up" @click="move(i, -1)"><AppIcon name="up" :size="12" /></button>
+            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-6" :disabled="i === ref$.rules.length - 1" aria-label="Move down" @click="move(i, 1)"><AppIcon name="down" :size="12" /></button>
           </div>
-          <span class="w-6 text-center text-xs text-slate-400 num">{{ i + 1 }}</span>
-          <button class="min-w-0 flex-1 text-left" @click="editRule(r)">
-            <span class="block truncate text-sm font-medium">{{ r.name }}</span>
-            <span class="block truncate text-xs text-slate-500">{{ describe(r) }} → {{ r.account_name }}</span>
+          <button class="min-w-0 text-left" @click="editRule(r)">
+            <span class="flex items-center gap-2 text-[13px] font-semibold">
+              <span class="num w-5 shrink-0 text-xs text-faint">{{ i + 1 }}</span>
+              <span class="truncate">{{ r.name }}</span>
+            </span>
+            <span class="mt-0.5 flex min-w-0 items-center gap-1.5 pl-7 text-xs text-muted">
+              <span class="num shrink-0 font-semibold text-ink-2">{{ describe(r) }}</span>
+              <AppIcon name="arrowRight" :size="11" class="shrink-0" />
+              <span class="dot !h-1.5 !w-1.5" :style="{ background: ref$.account(r.target_account_id)?.color ?? '#94a3b8' }" />
+              <span class="truncate">{{ r.account_name }}</span>
+            </span>
           </button>
-          <label class="flex items-center gap-1.5 text-xs text-slate-600">
-            <input type="checkbox" :checked="!!r.active" class="h-4 w-4 accent-slate-900" @change="toggle(r)" /> Active
+          <div class="flex flex-col items-end gap-1.5 sm:flex-row sm:items-center sm:gap-4">
+          <div class="num text-right text-[13px] whitespace-nowrap">
+            <template v-if="!r.active"><span class="text-xs text-muted">off</span></template>
+            <template v-else-if="previewing && !plan"><SkeletonBlock class="ml-auto h-3.5 w-14" /></template>
+            <template v-else-if="lineFor(r)">
+              <span class="font-semibold">{{ ref$.money(lineFor(r)!.amount, plan!.currency) }}</span>
+              <span v-if="lineFor(r)!.account_currency !== plan!.currency" class="block text-[11px] text-muted">= {{ ref$.money(lineFor(r)!.to_amount, lineFor(r)!.account_currency) }}</span>
+              <span v-else-if="secondaryOf(plan!.currency)" class="block text-[11px] text-faint">≈ {{ ref$.money(ref$.convert(lineFor(r)!.amount, plan!.currency, secondaryOf(plan!.currency)!), secondaryOf(plan!.currency)!) }}</span>
+            </template>
+            <span v-else-if="plan" class="text-xs font-semibold text-warn-ink">skipped</span>
+          </div>
+          <label class="flex items-center">
+            <span class="sr-only">Active</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="!!r.active"
+              :aria-label="`${r.name} active`"
+              class="relative h-5 w-9 rounded-full transition-colors"
+              :class="r.active ? 'bg-good' : 'bg-ink/15'"
+              @click="toggle(r)"
+            >
+              <span class="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform" :class="r.active ? 'translate-x-4' : ''" />
+            </button>
           </label>
+          </div>
         </li>
-        <li v-if="!ref$.rules.length" class="py-4 text-sm text-slate-500">No rules yet. Your whole salary will stay in the income account.</li>
       </ul>
+      <EmptyState v-else compact icon="split" title="No rules yet" body="Without rules your whole salary stays in the income wallet.">
+        <button class="btn-primary" @click="editRule()"><AppIcon name="plus" />Add your first rule</button>
+      </EmptyState>
     </section>
 
-    <!-- Cycles -->
+    <!-- history -->
     <section class="card">
-      <h2 class="card-title mb-3">Pay cycles</h2>
-      <table class="w-full text-sm">
-        <thead class="text-left text-xs text-slate-500">
-          <tr>
-            <th class="pb-2 font-medium">Period</th>
-            <th class="pb-2 text-right font-medium">Salary</th>
-            <th class="pb-2" />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in cycles" :key="c.id" class="border-t border-slate-100">
-            <td class="py-2">
-              <RouterLink :to="{ name: 'transactions', query: { cycle_id: c.id } }" class="hover:underline">
-                {{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }} {{ c.start_date.slice(0, 4) }}
-              </RouterLink>
-              <span v-if="c.note" class="ml-1 text-xs text-slate-500">· {{ c.note }}</span>
-            </td>
-            <td class="py-2 text-right num">{{ ref$.money(c.salary_amount, c.salary_currency) }}</td>
-            <td class="w-16 py-2 text-right">
-              <button class="btn-danger px-2 py-1 text-xs" @click="deleteCycle(c)">Delete</button>
-            </td>
-          </tr>
-          <template v-if="!cyclesLoaded">
-            <tr v-for="i in 3" :key="`sk${i}`" class="border-t border-slate-100" aria-hidden="true">
-              <td class="py-2.5"><SkeletonBlock class="h-3.5 w-40" /></td>
-              <td class="py-2.5"><SkeletonBlock class="ml-auto h-3.5 w-16" /></td>
-              <td />
+      <div class="card-pad pb-3">
+        <h2 class="section-title">Pay cycle history</h2>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[620px] text-[13px]">
+          <thead>
+            <tr class="border-y border-line bg-canvas/60 text-left">
+              <th class="eyebrow px-5 py-2.5 font-semibold">Period</th>
+              <th class="eyebrow px-3 py-2.5 text-right font-semibold">Salary</th>
+              <th class="eyebrow px-3 py-2.5 text-right font-semibold">Rate</th>
+              <th class="eyebrow px-3 py-2.5 text-right font-semibold">Spent</th>
+              <th class="eyebrow px-3 py-2.5 text-right font-semibold">Saved</th>
+              <th class="px-5 py-2.5"><span class="sr-only">Actions</span></th>
             </tr>
-          </template>
-          <tr v-else-if="!cycles.length">
-            <td colspan="3" class="py-3 text-slate-500">No paydays recorded yet.</td>
-          </tr>
-        </tbody>
-      </table>
+          </thead>
+          <tbody class="divide-y divide-line">
+            <template v-if="!cyclesLoaded && !ref$.cycles.length">
+              <tr v-for="i in 3" :key="`sk${i}`">
+                <td v-for="j in 6" :key="j" class="px-5 py-3.5"><SkeletonBlock class="h-3.5" :class="j === 1 ? 'w-36' : 'ml-auto w-14'" /></td>
+              </tr>
+            </template>
+            <tr v-for="c in ref$.cycles" :key="c.id" class="group hover:bg-hover">
+              <td class="px-5 py-3">
+                <RouterLink :to="{ name: 'transactions', query: { cycle_id: c.id } }" class="num font-semibold hover:underline">
+                  {{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}<span class="text-faint">&nbsp;{{ c.start_date.slice(0, 4) }}</span>
+                </RouterLink>
+                <span v-if="ref$.currentCycle?.id === c.id" class="pill ml-2 h-5 border-good/30 bg-good/10 text-good-ink">current</span>
+                <p v-if="c.note" class="mt-0.5 truncate text-xs text-muted">{{ c.note }}</p>
+              </td>
+              <td class="num px-3 py-3 text-right font-semibold">{{ ref$.money(c.salary_amount, c.salary_currency) }}</td>
+              <td class="num px-3 py-3 text-right text-muted">{{ cycleRate(c) }}</td>
+              <td class="num px-3 py-3 text-right">{{ ref$.money(c.spent_base, ref$.base) }}</td>
+              <td class="num px-3 py-3 text-right text-good-ink">{{ ref$.money(c.saved_base, ref$.base) }}</td>
+              <td class="px-5 py-3 text-right">
+                <button class="btn-icon opacity-60 group-hover:opacity-100 hover:!text-bad-ink" :aria-label="`Delete payday ${longDate(c.start_date)}`" @click="deletingCycle = c">
+                  <AppIcon name="trash" :size="15" />
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <EmptyState v-if="cyclesLoaded && !ref$.cycles.length" compact icon="calendar" title="No paydays recorded yet" body="Your first payday starts your first cycle." />
     </section>
 
+    <!-- confirm payday -->
+    <BaseModal v-if="confirming" title="Record payday" subtitle="Review the split. Everything is written in one step." @close="confirming = false">
+      <form class="space-y-4" @submit.prevent="runPayday">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="label" for="pd-amount">Net salary</label>
+            <input id="pd-amount" v-model="pay.amount" class="input num" type="number" inputmode="decimal" min="0" step="any" required />
+          </div>
+          <div>
+            <label class="label" for="pd-date">Date received</label>
+            <input id="pd-date" v-model="pay.date" class="input num" type="date" required />
+          </div>
+          <div class="col-span-2">
+            <label class="label" for="pd-note">Note</label>
+            <input id="pd-note" v-model="pay.note" class="input" placeholder="e.g. December salary + bonus" />
+          </div>
+        </div>
+
+        <div class="rounded-xl bg-canvas p-3.5">
+          <p class="eyebrow mb-2">What will happen</p>
+          <ul v-if="plan" class="space-y-1.5 text-[13px]">
+            <li class="flex justify-between gap-3">
+              <span>Income into <b>{{ incomeAccount?.name }}</b></span>
+              <span class="num font-semibold text-good-ink">+{{ ref$.money(plan.amount, plan.currency) }}</span>
+            </li>
+            <li v-for="l in plan.lines" :key="l.rule_id" class="flex justify-between gap-3 text-ink-2">
+              <span class="min-w-0 truncate">
+                <AppIcon :name="l.stays_in_income_account ? 'check' : 'arrowRight'" :size="12" class="mr-1 inline text-faint" />{{ l.account_name }}
+                <span class="text-muted">· {{ l.rule_name }}</span>
+              </span>
+              <span class="num shrink-0">{{ ref$.money(l.to_amount, l.account_currency) }}</span>
+            </li>
+            <li class="flex justify-between gap-3 border-t border-line pt-1.5 font-semibold">
+              <span>Unallocated</span>
+              <span class="num">{{ ref$.money(plan.unallocated, plan.currency) }}</span>
+            </li>
+          </ul>
+          <SkeletonBlock v-else class="h-24 w-full" />
+          <p class="mt-3 text-xs text-muted">
+            <span class="num">{{ transfers }}</span> transfers will be posted and a new cycle starts {{ pay.date ? longDate(pay.date) : '' }}.
+          </p>
+        </div>
+
+        <div class="flex justify-end gap-2 border-t border-line pt-4">
+          <button type="button" class="btn-ghost max-sm:h-11" @click="confirming = false">Cancel</button>
+          <button type="submit" class="btn-primary max-sm:h-11 max-sm:flex-1" :disabled="!plan || running">{{ running ? 'Recording…' : 'Confirm & split' }}</button>
+        </div>
+      </form>
+    </BaseModal>
+
+    <!-- confirm delete cycle -->
+    <BaseModal v-if="deletingCycle" title="Delete this payday?" @close="deletingCycle = null">
+      <p class="text-[13px] text-ink-2">
+        The payday of <b class="num">{{ longDate(deletingCycle.start_date) }}</b>, its salary income and all
+        its split transfers will be removed. Your expenses are kept. This can't be undone.
+      </p>
+      <div class="mt-5 flex justify-end gap-2">
+        <button class="btn-ghost max-sm:h-11" @click="deletingCycle = null">Cancel</button>
+        <button class="btn max-sm:h-11 bg-bad text-white hover:bg-bad-ink" @click="deleteCycle">Delete payday</button>
+      </div>
+    </BaseModal>
+
+    <!-- rule editor -->
     <BaseModal v-if="form" :title="form.id ? 'Edit rule' : 'New rule'" @close="form = null">
-      <form class="space-y-3" @submit.prevent="saveRule">
+      <form class="space-y-4" @submit.prevent="saveRule">
         <div>
           <label class="label" for="r-name">Name</label>
           <input id="r-name" v-model="form.name" class="input" required maxlength="80" placeholder="e.g. Emergency fund" />
         </div>
-        <div class="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
-          <button
-            v-for="m in ['percent', 'fixed'] as const"
-            :key="m"
-            type="button"
-            class="rounded-md py-1.5 text-sm font-medium"
-            :class="form.method === m ? 'bg-white shadow-sm' : 'text-slate-600'"
-            @click="form.method = m"
-          >
-            {{ m === 'percent' ? 'Percent of salary' : 'Fixed amount' }}
+        <div class="segmented grid w-full grid-cols-2" role="radiogroup" aria-label="Method">
+          <button v-for="m in ['percent', 'fixed'] as const" :key="m" type="button" role="radio" class="seg" :aria-checked="form.method === m" @click="form.method = m">
+            {{ m === 'percent' ? '% of salary' : 'Fixed amount' }}
           </button>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="label" for="r-value">{{ form.method === 'percent' ? 'Percent' : 'Amount' }}</label>
-            <input id="r-value" v-model="form.value" class="input num" type="number" min="0" :max="form.method === 'percent' ? 100 : undefined" step="any" required />
+            <input id="r-value" v-model="form.value" class="input num" type="number" inputmode="decimal" min="0" :max="form.method === 'percent' ? 100 : undefined" step="any" required />
           </div>
           <div v-if="form.method === 'fixed'">
             <label class="label" for="r-cur">Currency</label>
@@ -334,16 +422,17 @@ async function deleteCycle(c: Cycle) {
           </div>
         </div>
         <div>
-          <label class="label" for="r-target">Send to account</label>
+          <label class="label" for="r-target">Send to wallet</label>
           <select id="r-target" v-model="form.target_account_id" class="input" required>
-            <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.currency }})</option>
+            <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
+          <p class="hint">Pick the salary wallet itself to earmark money without moving it.</p>
         </div>
-        <label class="flex items-center gap-2 text-sm"><input v-model="form.active" type="checkbox" class="h-4 w-4 accent-slate-900" /> Active</label>
-        <div class="flex justify-between pt-2">
-          <button v-if="form.id" type="button" class="btn-danger" @click="deleteRule(ref$.rules.find((r) => r.id === form!.id)!)">Delete</button>
+        <label class="flex items-center gap-2 text-[13px] font-semibold"><input v-model="form.active" type="checkbox" class="h-4 w-4 accent-ink" /> Active</label>
+        <div class="flex justify-between border-t border-line pt-4">
+          <button v-if="form.id" type="button" class="btn-danger -ml-2" @click="deleteRule(ref$.rules.find((r) => r.id === form!.id)!)"><AppIcon name="trash" />Delete</button>
           <span v-else />
-          <button type="submit" class="btn-primary">Save</button>
+          <button type="submit" class="btn-primary">Save rule</button>
         </div>
       </form>
     </BaseModal>

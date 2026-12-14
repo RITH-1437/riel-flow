@@ -1,41 +1,68 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import AppIcon from './AppIcon.vue';
 import { longDate } from '@/lib/format';
 
 const props = defineProps<{
   date: string;
   days: number;
-  period?: { days_total: number; days_elapsed: number } | null;
+  period?: { days_total: number; days_elapsed: number; days_left: number } | null;
   safeDaily?: string | null;
+  spendableRemaining?: string | null;
 }>();
 defineEmits<{ record: [] }>();
 
 const progress = computed(() =>
   props.period && props.period.days_total ? Math.min(1, props.period.days_elapsed / props.period.days_total) : null,
 );
+const showMath = ref(false);
 </script>
 
 <template>
-  <div class="card flex flex-col justify-between gap-4 bg-slate-900 text-white">
-    <div class="flex items-start justify-between gap-3">
-      <div>
-        <p class="text-xs font-medium tracking-wide text-slate-400 uppercase">Next payday</p>
-        <p v-if="days === 0" class="mt-1 text-3xl font-semibold">Today 🎉</p>
-        <p v-else class="mt-1 text-3xl font-semibold num">
-          {{ days }} <span class="text-lg font-normal text-slate-300">{{ days === 1 ? 'day' : 'days' }}</span>
+  <div class="relative flex flex-col overflow-hidden rounded-2xl bg-ink p-5 text-white shadow-pop sm:p-6">
+    <div class="pointer-events-none absolute -top-24 -right-20 h-56 w-56 rounded-full bg-good/20 blur-3xl" aria-hidden="true" />
+
+    <div class="relative flex items-start justify-between gap-4">
+      <div class="min-w-0">
+        <p class="eyebrow !text-white/50">Next payday</p>
+        <p v-if="days === 0" class="mt-2 text-[34px] leading-none font-bold tracking-tight">Today 🎉</p>
+        <p v-else class="mt-2 flex items-baseline gap-2">
+          <span class="num text-[44px] leading-none font-semibold">{{ days }}</span>
+          <span class="text-[15px] font-semibold text-white/60">{{ days === 1 ? 'day' : 'days' }}</span>
         </p>
-        <p class="mt-0.5 text-sm text-slate-300">{{ longDate(date) }}</p>
+        <p class="num mt-2 text-[13px] text-white/60">{{ longDate(date) }}</p>
       </div>
-      <button class="btn bg-emerald-400 text-slate-900 hover:bg-emerald-300" @click="$emit('record')">Record payday</button>
+      <button class="btn-accent shrink-0 max-sm:h-11" @click="$emit('record')"><AppIcon name="plus" />Record payday</button>
     </div>
-    <div v-if="progress !== null">
-      <div class="mb-1.5 flex justify-between text-xs text-slate-400">
-        <span>Cycle day {{ period!.days_elapsed }} of {{ period!.days_total }}</span>
-        <span v-if="safeDaily">Safe to spend: <b class="text-white num">{{ safeDaily }}</b>/day</span>
+
+    <div v-if="progress !== null" class="relative mt-6 space-y-4">
+      <div>
+        <div class="mb-2 flex items-center justify-between text-xs font-semibold text-white/55">
+          <span class="num">Day {{ period!.days_elapsed }} of {{ period!.days_total }}</span>
+          <span class="num">{{ period!.days_left }} left</span>
+        </div>
+        <div class="h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar" :aria-valuenow="Math.round(progress * 100)" aria-valuemin="0" aria-valuemax="100" aria-label="Cycle progress">
+          <div class="h-full rounded-full bg-good" :style="{ width: `${progress * 100}%` }" />
+        </div>
       </div>
-      <div class="h-1.5 overflow-hidden rounded-full bg-slate-700">
-        <div class="h-full rounded-full bg-emerald-400" :style="{ width: `${progress * 100}%` }" />
-      </div>
+
+      <button
+        v-if="safeDaily"
+        type="button"
+        class="flex w-full items-center justify-between gap-3 rounded-xl bg-white/[0.06] px-4 py-3 text-left ring-1 ring-white/10 transition hover:bg-white/[0.09]"
+        :aria-expanded="showMath"
+        @click="showMath = !showMath"
+      >
+        <span>
+          <span class="block text-xs font-semibold text-white/55">Safe to spend / day</span>
+          <span v-if="showMath && spendableRemaining" class="num mt-0.5 block text-[11px] text-white/45">
+            {{ spendableRemaining }} left in spending wallets ÷ {{ period!.days_left }} days
+          </span>
+          <span v-else class="mt-0.5 block text-[11px] text-white/40">Tap to see how it's calculated</span>
+        </span>
+        <span class="num shrink-0 text-[22px] font-semibold text-good">{{ safeDaily }}</span>
+      </button>
     </div>
+    <p v-else class="relative mt-6 text-[13px] text-white/55">Record your first payday to start a cycle and see your daily safe-to-spend.</p>
   </div>
 </template>

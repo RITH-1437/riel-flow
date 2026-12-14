@@ -8,6 +8,10 @@ export interface Settings {
   payday_adjust: PaydayAdjust;
   default_salary_amount: number;
   default_income_account_id: number | null;
+  /** Written by the server only (not via PUT /settings). */
+  last_backup_at: string | null;
+  last_backup_kind: 'sqlite' | 'json' | null;
+  last_restore_at: string | null;
 }
 
 const DEFAULTS: Settings = {
@@ -16,6 +20,9 @@ const DEFAULTS: Settings = {
   payday_adjust: 'previous_business_day',
   default_salary_amount: 0,
   default_income_account_id: null,
+  last_backup_at: null,
+  last_backup_kind: null,
+  last_restore_at: null,
 };
 
 export function getSettings(): Settings {

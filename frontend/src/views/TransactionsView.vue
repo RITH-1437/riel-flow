@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import AppIcon from '@/components/AppIcon.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import SkeletonBlock from '@/components/SkeletonBlock.vue';
 import SkeletonList from '@/components/SkeletonList.vue';
 import TxList from '@/components/TxList.vue';
@@ -8,33 +10,36 @@ import { api, qs } from '@/lib/api';
 import { shortDate } from '@/lib/format';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
-import type { Cycle, TxPage } from '@/types';
+import type { Transaction, TxPage } from '@/types';
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
 const route = useRoute();
 const router = useRouter();
 
-const PAGE = 50;
+const PAGE = 60;
 const KEYS = ['q', 'kind', 'account_id', 'category_id', 'cycle_id', 'from', 'to'] as const;
 type Filters = Record<(typeof KEYS)[number], string>;
 const f = reactive<Filters>(Object.fromEntries(KEYS.map((k) => [k, String(route.query[k] ?? '')])) as Filters);
-const page = ref<TxPage | null>(null);
+const items = ref<Transaction[]>([]);
+const meta = ref<Omit<TxPage, 'items'> | null>(null);
 const loading = ref(true);
-const offset = ref(0);
-const cycles = ref<Cycle[]>([]);
-api.get<Cycle[]>('/cycles').then((c) => (cycles.value = c), ui.fail);
+const loadingMore = ref(false);
+const moreFilters = ref(!!(f.category_id || f.cycle_id || f.from || f.to));
 
-const params = computed(() => ({ ...f, limit: PAGE, offset: offset.value }));
-
-async function load() {
-  loading.value = true;
+async function load(append = false) {
+  const offset = append ? items.value.length : 0;
+  append ? (loadingMore.value = true) : (loading.value = true);
   try {
-    page.value = await api.get<TxPage>(`/transactions${qs(params.value)}`);
+    const page = await api.get<TxPage>(`/transactions${qs({ ...f, limit: PAGE, offset })}`);
+    items.value = append ? [...items.value, ...page.items] : page.items;
+    const { items: _, ...rest } = page;
+    meta.value = rest;
   } catch (e) {
     ui.fail(e);
   } finally {
     loading.value = false;
+    loadingMore.value = false;
   }
 }
 
@@ -42,78 +47,122 @@ let t: ReturnType<typeof setTimeout>;
 watch(
   () => ({ ...f }),
   () => {
-    offset.value = 0;
     router.replace({ query: Object.fromEntries(Object.entries(f).filter(([, v]) => v)) });
     clearTimeout(t);
-    t = setTimeout(load, 200);
+    t = setTimeout(() => load(), 180);
   },
 );
-watch([offset, () => ui.dataVersion], load, { immediate: true });
+watch(() => ui.dataVersion, () => load(), { immediate: true });
 
 const active = computed(() => KEYS.some((k) => f[k]));
+const extraActive = computed(() => [f.category_id, f.cycle_id, f.from, f.to].filter(Boolean).length);
 function clear() {
   for (const k of KEYS) f[k] = '';
 }
 const csvHref = computed(() => `/api/transactions.csv${qs({ ...f })}`);
+const types = [
+  { value: '', label: 'All' },
+  { value: 'expense', label: 'Expense' },
+  { value: 'transfer', label: 'Transfer' },
+  { value: 'income', label: 'Income' },
+];
 </script>
 
 <template>
   <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h1 class="text-xl font-semibold tracking-tight">Transactions</h1>
-      <div class="flex gap-2">
-        <a :href="csvHref" class="btn-ghost border border-slate-200">Export CSV</a>
-        <button class="btn-primary" @click="ui.openQuickAdd()">+ Add</button>
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-[22px] font-bold tracking-tight">Transactions</h1>
+        <p class="mt-0.5 text-[13px] text-muted">Tap a row to edit. Transfers move money between wallets and never count as spending.</p>
+      </div>
+      <a :href="csvHref" class="btn-secondary"><AppIcon name="download" />Export CSV</a>
+    </div>
+
+    <!-- filters -->
+    <div class="card card-pad space-y-3">
+      <div class="flex flex-col gap-3 md:flex-row md:items-center">
+        <label class="relative min-w-0 flex-1">
+          <span class="sr-only">Search</span>
+          <AppIcon name="search" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
+          <input v-model="f.q" class="input pl-9 max-sm:h-11" type="search" placeholder="Search notes, categories, wallets…" />
+        </label>
+        <div class="segmented grid grid-cols-4 md:inline-flex" role="radiogroup" aria-label="Type">
+          <button v-for="ty in types" :key="ty.value" role="radio" class="seg max-sm:h-10" :aria-checked="f.kind === ty.value" @click="f.kind = ty.value">{{ ty.label }}</button>
+        </div>
+      </div>
+
+      <div class="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]" role="group" aria-label="Wallet">
+        <button class="pill h-8 shrink-0 px-3 text-xs max-sm:h-10" :class="!f.account_id ? '!border-ink bg-ink !text-white' : 'hover:border-line-strong'" @click="f.account_id = ''">All wallets</button>
+        <button
+          v-for="a in ref$.accounts"
+          :key="a.id"
+          class="pill h-8 shrink-0 px-3 text-xs max-sm:h-10"
+          :class="f.account_id === String(a.id) ? '!border-ink bg-ink !text-white' : 'hover:border-line-strong'"
+          @click="f.account_id = f.account_id === String(a.id) ? '' : String(a.id)"
+        >
+          <span class="dot" :style="{ background: a.color ?? '#94a3b8' }" />{{ a.name }}
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button class="btn-ghost -ml-2 max-sm:h-10" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters">
+          <AppIcon name="filter" />More filters<span v-if="extraActive" class="num rounded-full bg-ink px-1.5 text-[10px] text-white">{{ extraActive }}</span>
+          <AppIcon name="chevronDown" :size="14" :class="moreFilters ? 'rotate-180' : ''" class="transition-transform" />
+        </button>
+        <button v-if="active" class="btn-ghost max-sm:h-10" @click="clear"><AppIcon name="x" />Clear all</button>
+      </div>
+      <div v-if="moreFilters" class="grid grid-cols-2 gap-3 border-t border-line pt-3 md:grid-cols-4">
+        <div>
+          <label class="label" for="f-cat">Category</label>
+          <select id="f-cat" v-model="f.category_id" class="input max-sm:h-11">
+            <option value="">All categories</option>
+            <option value="none">Uncategorised</option>
+            <option v-for="c in ref$.categories" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="f-cycle">Pay cycle</label>
+          <select id="f-cycle" v-model="f.cycle_id" class="input max-sm:h-11">
+            <option value="">Any cycle</option>
+            <option v-for="c in ref$.cycles" :key="c.id" :value="String(c.id)">{{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="f-from">From</label>
+          <input id="f-from" v-model="f.from" class="input num max-sm:h-11" type="date" />
+        </div>
+        <div>
+          <label class="label" for="f-to">To</label>
+          <input id="f-to" v-model="f.to" class="input num max-sm:h-11" type="date" />
+        </div>
       </div>
     </div>
 
-    <div class="card grid grid-cols-2 gap-2 md:grid-cols-4 lg:grid-cols-7">
-      <input v-model="f.q" class="input col-span-2 md:col-span-4 lg:col-span-2" type="search" placeholder="Search notes, categories…" aria-label="Search" />
-      <select v-model="f.kind" class="input" aria-label="Type">
-        <option value="">All types</option>
-        <option value="expense">Expenses</option>
-        <option value="income">Income</option>
-        <option value="transfer">Transfers</option>
-      </select>
-      <select v-model="f.account_id" class="input" aria-label="Account">
-        <option value="">All accounts</option>
-        <option v-for="a in ref$.accounts" :key="a.id" :value="String(a.id)">{{ a.name }}</option>
-      </select>
-      <select v-model="f.category_id" class="input" aria-label="Category">
-        <option value="">All categories</option>
-        <option value="none">Uncategorised</option>
-        <option v-for="c in ref$.categories" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
-      </select>
-      <select v-model="f.cycle_id" class="input" aria-label="Pay cycle">
-        <option value="">Any cycle</option>
-        <option v-for="c in cycles" :key="c.id" :value="String(c.id)">{{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}</option>
-      </select>
-      <div class="col-span-2 flex items-center gap-1 md:col-span-2 lg:col-span-1">
-        <button v-if="active" class="btn-ghost w-full" @click="clear">Clear</button>
-      </div>
-      <div class="col-span-2 grid grid-cols-2 gap-2 md:col-span-4 lg:col-span-7 lg:max-w-md">
-        <label class="text-xs text-slate-500">From <input v-model="f.from" class="input mt-0.5" type="date" /></label>
-        <label class="text-xs text-slate-500">To <input v-model="f.to" class="input mt-0.5" type="date" /></label>
-      </div>
+    <!-- totals strip -->
+    <div v-if="meta && !loading" class="flex flex-wrap gap-x-6 gap-y-1 px-1 text-[13px] text-muted">
+      <span><b class="num text-ink">{{ meta.count }}</b> {{ meta.count === 1 ? 'transaction' : 'transactions' }}</span>
+      <span>Income <b class="num text-good-ink">{{ ref$.money(meta.totals.income, meta.totals.base_currency) }}</b></span>
+      <span>Spent <b class="num text-ink">{{ ref$.money(meta.totals.expense, meta.totals.base_currency) }}</b></span>
     </div>
+    <div v-else class="flex gap-6 px-1"><SkeletonBlock class="h-4 w-28" /><SkeletonBlock class="h-4 w-32" /><SkeletonBlock class="h-4 w-28" /></div>
 
-    <div v-if="page" class="card">
-      <div class="mb-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-600">
-        <span><b class="text-slate-900 num">{{ page.count }}</b> transactions</span>
-        <span>Income <b class="text-emerald-700 num">{{ ref$.money(page.totals.income, page.totals.base_currency) }}</b></span>
-        <span>Expenses <b class="text-slate-900 num">{{ ref$.money(page.totals.expense, page.totals.base_currency) }}</b></span>
-      </div>
-      <SkeletonList v-if="loading" :rows="Math.min(Math.max(page.items.length, 4), 10)" />
-      <TxList v-else :items="page.items" />
-      <div v-if="page.count > PAGE" class="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
-        <button class="btn-ghost" :disabled="offset === 0" @click="offset = Math.max(0, offset - PAGE)">← Newer</button>
-        <span class="text-slate-500 num">{{ offset + 1 }}–{{ Math.min(offset + PAGE, page.count) }} of {{ page.count }}</span>
-        <button class="btn-ghost" :disabled="offset + PAGE >= page.count" @click="offset += PAGE">Older →</button>
-      </div>
-    </div>
-    <div v-else class="card">
-      <div class="mb-3 flex gap-5"><SkeletonBlock class="h-4 w-28" /><SkeletonBlock class="h-4 w-32" /><SkeletonBlock class="h-4 w-32" /></div>
-      <SkeletonList :rows="10" />
+    <!-- ledger -->
+    <div class="card px-4 pb-2 sm:px-5">
+      <SkeletonList v-if="loading" :rows="10" class="pt-2" />
+      <template v-else-if="items.length">
+        <TxList :items="items" grouped actions />
+        <div v-if="meta && items.length < meta.count" class="flex justify-center border-t border-line py-3">
+          <button class="btn-secondary max-sm:h-11" :disabled="loadingMore" @click="load(true)">
+            {{ loadingMore ? 'Loading…' : `Load more (${meta.count - items.length})` }}
+          </button>
+        </div>
+      </template>
+      <EmptyState v-else-if="active" icon="search" title="No matches" body="Nothing fits these filters. Try widening the dates or clearing a wallet.">
+        <button class="btn-secondary" @click="clear">Clear filters</button>
+      </EmptyState>
+      <EmptyState v-else icon="list" title="No transactions yet" body="Log your first expense — it takes a few seconds.">
+        <button class="btn-primary" @click="ui.openQuickAdd()"><AppIcon name="plus" />Add your first expense</button>
+      </EmptyState>
     </div>
   </div>
 </template>

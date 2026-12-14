@@ -5,9 +5,9 @@ import SkeletonList from './SkeletonList.vue';
 
 <template>
   <div class="space-y-5" aria-busy="true" aria-label="Loading dashboard">
-    <div class="grid gap-5 lg:grid-cols-3">
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
       <!-- payday countdown -->
-      <div class="card flex flex-col justify-between gap-4 bg-slate-900">
+      <div class="flex flex-col justify-between gap-4 rounded-2xl bg-ink p-5 sm:p-6">
         <div class="flex items-start justify-between">
           <div class="space-y-2">
             <div class="skeleton-dark h-3 w-20 rounded" />
@@ -19,10 +19,10 @@ import SkeletonList from './SkeletonList.vue';
         <div class="skeleton-dark h-1.5 w-full rounded-full" />
       </div>
       <!-- balances -->
-      <div class="card lg:col-span-2">
+      <div class="card card-pad lg:col-span-2">
         <div class="flex justify-between"><SkeletonBlock class="h-4 w-20" /><SkeletonBlock class="h-4 w-28" /></div>
         <div class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <div v-for="i in 4" :key="i" class="space-y-2 rounded-xl border border-slate-200 p-3">
+          <div v-for="i in 4" :key="i" class="space-y-2 rounded-xl border border-line p-3">
             <SkeletonBlock class="h-3 w-3/4" />
             <SkeletonBlock class="h-5 w-2/3" />
           </div>
@@ -30,21 +30,21 @@ import SkeletonList from './SkeletonList.vue';
       </div>
     </div>
 
-    <div class="grid gap-5 lg:grid-cols-3">
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
       <!-- sankey -->
-      <div class="card lg:col-span-2">
+      <div class="card card-pad lg:col-span-2">
         <div class="mb-4 flex justify-between"><SkeletonBlock class="h-4 w-32" /><SkeletonBlock class="h-3 w-36" /></div>
         <div class="flex h-72 items-stretch justify-between gap-6 sm:h-80">
           <SkeletonBlock class="w-2.5 !rounded-sm" />
           <div class="flex flex-col justify-around"><SkeletonBlock v-for="i in 4" :key="i" class="h-10 w-2.5 !rounded-sm" /></div>
           <div class="flex flex-col justify-around"><SkeletonBlock v-for="i in 6" :key="i" class="h-6 w-2.5 !rounded-sm" /></div>
         </div>
-        <div class="mt-3 grid grid-cols-3 gap-3 border-t border-slate-100 pt-3">
+        <div class="mt-3 grid grid-cols-3 gap-3 border-t border-line pt-3">
           <div v-for="i in 3" :key="i" class="space-y-1.5"><SkeletonBlock class="h-3 w-12" /><SkeletonBlock class="h-4 w-20" /></div>
         </div>
       </div>
       <!-- budgets -->
-      <div class="card space-y-5">
+      <div class="card card-pad space-y-5">
         <SkeletonBlock class="h-4 w-20" />
         <div v-for="i in 5" :key="i" class="space-y-1.5">
           <div class="flex justify-between"><SkeletonBlock class="h-3.5 w-28" /><SkeletonBlock class="h-3.5 w-20" /></div>
@@ -53,12 +53,12 @@ import SkeletonList from './SkeletonList.vue';
       </div>
     </div>
 
-    <div class="grid gap-5 lg:grid-cols-3">
-      <div class="card space-y-3">
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div class="card card-pad space-y-3">
         <SkeletonBlock class="h-4 w-36" />
         <div v-for="i in 5" :key="i" class="flex justify-between"><SkeletonBlock class="h-3.5 w-28" /><SkeletonBlock class="h-3.5 w-14" /></div>
       </div>
-      <div class="card lg:col-span-2">
+      <div class="card card-pad lg:col-span-2">
         <SkeletonBlock class="mb-2 h-4 w-16" />
         <SkeletonList :rows="5" />
       </div>

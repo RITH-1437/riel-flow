@@ -8,6 +8,9 @@ export interface Settings {
   payday_adjust: PaydayAdjust;
   default_salary_amount: number;
   default_income_account_id: number | null;
+  last_backup_at: string | null;
+  last_backup_kind: 'sqlite' | 'json' | null;
+  last_restore_at: string | null;
 }
 
 export interface Currency {
@@ -108,6 +111,13 @@ export interface Cycle {
   salary_currency: string;
   income_account_id: number;
   note: string | null;
+}
+
+export interface CycleListItem extends Cycle {
+  rates: { base: string; per_base: Record<string, number> } | null;
+  salary_base: number;
+  spent_base: number;
+  saved_base: number;
 }
 
 export interface Budget {

@@ -18,6 +18,14 @@ export function compact(amount: number, code: string, currencies: Currency[]) {
   return code === 'KHR' ? `${s} ${c?.symbol ?? code}` : `${c?.symbol ?? code}${s}`;
 }
 
+export function dayLabel(d: string) {
+  const t = todayISO();
+  const y = new Date(Date.now() - 86_400_000).toLocaleDateString('en-CA');
+  if (d === t) return 'Today';
+  if (d === y) return 'Yesterday';
+  return new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
 export function shortDate(d: string) {
   return new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }

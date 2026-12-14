@@ -94,6 +94,9 @@ const migrations: string[] = [
   );
   CREATE INDEX idx_alloc_cycle ON cycle_allocations(cycle_id);
   `,
+  /* 2: exchange-rate snapshot per cycle: {"base":"USD","per_base":{"USD":1,"KHR":4100}} */ `
+  ALTER TABLE cycles ADD COLUMN rates TEXT;
+  `,
 ];
 
 export function migrate(db: DatabaseSync) {

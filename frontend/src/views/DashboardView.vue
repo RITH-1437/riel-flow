@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import AppIcon from '@/components/AppIcon.vue';
 import BudgetBars from '@/components/BudgetBars.vue';
 import DashboardSkeleton from '@/components/DashboardSkeleton.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import PaydayCountdown from '@/components/PaydayCountdown.vue';
 import SankeyChart from '@/components/SankeyChart.vue';
 import TxList from '@/components/TxList.vue';
@@ -10,7 +12,7 @@ import { api } from '@/lib/api';
 import { shortDate } from '@/lib/format';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
-import type { Dashboard } from '@/types';
+import type { Account, Dashboard } from '@/types';
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
@@ -20,137 +22,198 @@ const data = ref<Dashboard | null>(null);
 async function load() {
   try {
     data.value = await api.get<Dashboard>('/dashboard');
-    ref$.reloadAccounts();
   } catch (e) {
     ui.fail(e);
   }
 }
 watch(() => ui.dataVersion, load, { immediate: true });
 
-const base = computed(() => data.value?.base_currency ?? 'USD');
+const base = computed(() => data.value?.base_currency ?? ref$.base);
 const fmtBase = (v: number) => ref$.money(v, base.value);
 const cycle = computed(() => data.value?.cycle ?? null);
 const pace = computed(() => (cycle.value ? cycle.value.period.days_elapsed / cycle.value.period.days_total : null));
+
+// Live balances come from the store so optimistic updates show instantly.
+const accounts = computed<Account[]>(() => ref$.activeAccounts);
+
+// Display currency toggle for the total (USD / KHR).
+const DISPLAY = 'sf:displayCurrency';
+const display = ref(localStorage.getItem(DISPLAY) ?? ref$.base);
+watch(display, (v) => localStorage.setItem(DISPLAY, v));
+const displayOptions = computed(() => [ref$.base, ...(ref$.secondary ? [ref$.secondary] : [])]);
+const total = computed(() =>
+  accounts.value.reduce((s, a) => s + ref$.convert(a.balance, a.currency, display.value), 0),
+);
+const otherOf = (code: string) => (code === ref$.base ? ref$.secondary : ref$.base);
+
+// A spending wallet is "low" when it's empty or nearly drained for this cycle.
+function isLow(a: Account) {
+  if (a.kind === 'savings' || a.kind === 'investment') return false;
+  if (a.balance <= 0) return true;
+  const b = cycle.value?.budgets.find((x) => x.account_id === a.id);
+  return !!b && b.allocated > 0 && a.balance < b.allocated * 0.15;
+}
+function topUp(accountId: number) {
+  const from = ref$.settings?.default_income_account_id ?? null;
+  ui.openQuickAdd(null, { kind: 'transfer', to_account_id: accountId, account_id: from !== accountId ? from : null });
+}
 </script>
 
 <template>
   <div v-if="data" class="space-y-5">
-    <div class="grid gap-5 lg:grid-cols-3">
+    <div class="flex flex-wrap items-end justify-between gap-2">
+      <div>
+        <h1 class="text-[22px] font-bold tracking-tight">Overview</h1>
+        <p v-if="cycle" class="num mt-0.5 text-[13px] text-muted">
+          Cycle {{ shortDate(cycle.cycle.start_date) }} – {{ shortDate(cycle.cycle.end_date) }}
+        </p>
+      </div>
+    </div>
+
+    <!-- hero + balances -->
+    <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
       <PaydayCountdown
-        class="lg:col-span-1"
+        class="lg:col-span-5"
         :date="data.payday.date"
         :days="data.payday.days"
         :period="cycle?.period"
         :safe-daily="cycle ? fmtBase(cycle.totals.safe_daily_base) : null"
+        :spendable-remaining="cycle ? fmtBase(cycle.totals.spendable_remaining_base) : null"
         @record="router.push({ name: 'rules', query: { payday: '1' } })"
       />
 
-      <div class="card lg:col-span-2">
-        <div class="flex items-baseline justify-between">
-          <h2 class="card-title">Balances</h2>
-          <p class="text-sm text-slate-500">
-            Total <b class="text-slate-900 num">{{ fmtBase(data.net_worth_base) }}</b>
-          </p>
+      <section class="card card-pad lg:col-span-7">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="section-title">Balances</h2>
+            <p class="mt-0.5 text-xs text-muted">Everything you hold — not the same as this cycle's budget.</p>
+          </div>
+          <div v-if="displayOptions.length > 1" class="segmented" role="radiogroup" aria-label="Display currency">
+            <button v-for="c in displayOptions" :key="c" role="radio" class="seg num !h-7 !px-2.5 text-xs max-sm:!h-9" :aria-checked="display === c" @click="display = c">{{ c }}</button>
+          </div>
         </div>
-        <div class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <RouterLink
-            v-for="a in data.accounts"
+        <p class="num mt-3 text-[30px] leading-tight font-semibold tracking-tight">{{ ref$.money(total, display) }}</p>
+        <p v-if="otherOf(display)" class="num text-xs text-muted">≈ {{ ref$.money(ref$.convert(total, display, otherOf(display)!), otherOf(display)!) }}</p>
+
+        <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          <div
+            v-for="a in accounts"
             :key="a.id"
-            :to="{ name: 'transactions', query: { account_id: a.id } }"
-            class="rounded-xl border border-slate-200 p-3 transition hover:border-slate-400"
+            class="group relative flex min-w-0 flex-col rounded-xl border border-line bg-surface p-3 transition hover:border-line-strong"
+            :class="isLow(a) ? 'border-warn/40 bg-warn/[0.04]' : ''"
           >
-            <div class="flex items-center gap-1.5 text-xs text-slate-500">
-              <span class="h-2 w-2 shrink-0 rounded-full" :style="{ background: a.color ?? '#8a8a8a' }" />
+            <RouterLink :to="{ name: 'transactions', query: { account_id: a.id } }" class="absolute inset-0 rounded-xl" :aria-label="`${a.name} transactions`" />
+            <p class="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-ink-2">
+              <span class="dot" :style="{ background: a.color ?? '#94a3b8' }" />
               <span class="truncate">{{ a.name }}</span>
-            </div>
-            <p class="mt-1 truncate text-lg font-semibold num" :class="a.balance < 0 ? 'text-red-700' : ''">
-              {{ ref$.money(a.balance, a.currency) }}
             </p>
-            <p v-if="a.currency !== base" class="text-xs text-slate-500 num">≈ {{ fmtBase(a.base_balance) }}</p>
-          </RouterLink>
+            <p class="num mt-2 truncate text-[17px] font-semibold" :class="a.balance < 0 ? 'text-bad-ink' : ''">{{ ref$.money(a.balance, a.currency) }}</p>
+            <p v-if="otherOf(a.currency)" class="num truncate text-[11px] text-muted">≈ {{ ref$.money(ref$.convert(a.balance, a.currency, otherOf(a.currency)!), otherOf(a.currency)!) }}</p>
+            <button
+              v-if="isLow(a)"
+              class="relative z-[1] mt-2 inline-flex h-7 items-center gap-1 self-start rounded-md bg-ink px-2 text-[11px] font-semibold text-white hover:bg-ink-2 max-sm:h-9"
+              @click="topUp(a.id)"
+            >
+              <AppIcon name="swap" :size="12" />Top up
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <template v-if="cycle">
-      <div class="grid gap-5 lg:grid-cols-3">
-        <div class="card lg:col-span-2">
-          <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 class="card-title">This cycle's flow</h2>
-            <p class="text-xs text-slate-500">
-              {{ shortDate(cycle.cycle.start_date) }} – {{ shortDate(cycle.cycle.end_date) }} · in {{ base }}
-            </p>
+      <!-- flow + budgets -->
+      <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <section class="card lg:col-span-8">
+          <div class="card-pad pb-0">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 class="section-title">This cycle's flow</h2>
+              <p class="text-xs text-muted">Hover a ribbon for detail · in <span class="num">{{ base }}</span></p>
+            </div>
           </div>
-          <SankeyChart :data="cycle.sankey" :format="fmtBase" />
-          <dl class="mt-3 grid grid-cols-3 gap-3 border-t border-slate-100 pt-3 text-sm">
-            <div>
-              <dt class="text-xs text-slate-500">Income</dt>
-              <dd class="font-semibold num">{{ fmtBase(cycle.totals.income_base) }}</dd>
+          <div class="px-2 pt-2 sm:px-4">
+            <SankeyChart v-if="cycle.sankey.links.length" :data="cycle.sankey" :format="fmtBase" />
+            <EmptyState v-else icon="split" title="No money has moved yet" body="Flows appear after your payday split and first expenses." />
+          </div>
+          <dl class="grid grid-cols-2 border-t border-line sm:grid-cols-4">
+            <div class="border-line px-4 py-3.5 sm:border-r sm:px-5">
+              <dt class="eyebrow">Income</dt>
+              <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.income_base) }}</dd>
             </div>
-            <div>
-              <dt class="text-xs text-slate-500">Spent</dt>
-              <dd class="font-semibold num">{{ fmtBase(cycle.totals.expense_base) }}</dd>
+            <div class="border-l border-line px-4 py-3.5 sm:border-r sm:border-l-0 sm:px-5">
+              <dt class="eyebrow">Spent</dt>
+              <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.expense_base) }}</dd>
             </div>
-            <div>
-              <dt class="text-xs text-slate-500">Net</dt>
-              <dd class="font-semibold num" :class="cycle.totals.net_base < 0 ? 'text-red-700' : 'text-emerald-700'">
+            <div class="border-t border-line px-4 py-3.5 sm:border-t-0 sm:border-r sm:px-5">
+              <dt class="eyebrow">Net</dt>
+              <dd class="num mt-1 text-[15px] font-semibold" :class="cycle.totals.net_base < 0 ? 'text-bad-ink' : 'text-good-ink'">
                 {{ ref$.money(cycle.totals.net_base, base, { sign: true }) }}
               </dd>
             </div>
+            <div class="border-t border-l border-line px-4 py-3.5 sm:border-t-0 sm:border-l-0 sm:px-5">
+              <dt class="eyebrow">Left to spend</dt>
+              <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.spendable_remaining_base) }}</dd>
+            </div>
           </dl>
-        </div>
+        </section>
 
-        <div class="card">
-          <h2 class="card-title mb-4">Budgets</h2>
-          <BudgetBars :budgets="cycle.budgets" :pace="pace" />
-        </div>
+        <section class="card card-pad lg:col-span-4">
+          <div class="mb-4 flex items-baseline justify-between gap-2">
+            <h2 class="section-title">Budgets</h2>
+            <p class="flex items-center gap-1.5 text-[11px] text-muted"><span class="inline-block h-3 w-[2px] rounded bg-ink/60" />even pace</p>
+          </div>
+          <BudgetBars v-if="cycle.budgets.length" :budgets="cycle.budgets" :pace="pace" @top-up="topUp" />
+          <EmptyState v-else compact icon="split" title="No allocations this cycle" body="Add allocation rules to split your salary into buckets.">
+            <RouterLink to="/rules" class="btn-secondary">Set up rules</RouterLink>
+          </EmptyState>
+        </section>
       </div>
 
-      <div class="grid gap-5 lg:grid-cols-3">
-        <div class="card">
-          <h2 class="card-title mb-3">Spending by category</h2>
-          <table class="w-full text-sm">
-            <tbody>
-              <tr v-for="c in cycle.by_category" :key="String(c.category_id)" class="border-t border-slate-100 first:border-0">
-                <td class="py-1.5">
-                  <RouterLink
-                    :to="{ name: 'transactions', query: { cycle_id: cycle.cycle.id, category_id: c.category_id ?? 'none' } }"
-                    class="flex items-center gap-2 hover:underline"
-                  >
-                    <span class="h-2.5 w-2.5 rounded-sm" :style="{ background: c.color ?? '#8a8a8a' }" />{{ c.name }}
-                  </RouterLink>
-                </td>
-                <td class="py-1.5 text-right num">{{ fmtBase(c.base) }}</td>
-                <td class="w-12 py-1.5 text-right text-xs text-slate-500 num">
-                  {{ cycle.totals.expense_base ? Math.round((c.base / cycle.totals.expense_base) * 100) : 0 }}%
-                </td>
-              </tr>
-              <tr v-if="!cycle.by_category.length">
-                <td class="py-2 text-slate-500">No spending yet.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="card lg:col-span-2">
-          <div class="mb-2 flex items-baseline justify-between">
-            <h2 class="card-title">Recent</h2>
-            <RouterLink to="/transactions" class="text-xs font-medium text-slate-600 hover:underline">View all →</RouterLink>
+      <!-- categories + recent -->
+      <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <section class="card card-pad lg:col-span-4">
+          <h2 class="section-title mb-3">Spending by category</h2>
+          <ul v-if="cycle.by_category.length" class="space-y-3">
+            <li v-for="c in cycle.by_category" :key="String(c.category_id)">
+              <RouterLink :to="{ name: 'transactions', query: { cycle_id: cycle.cycle.id, category_id: c.category_id ?? 'none' } }" class="group block">
+                <div class="grid grid-cols-[minmax(0,1fr)_auto_2.75rem] items-baseline gap-x-3 text-[13px]">
+                  <span class="flex min-w-0 items-center gap-2 font-semibold group-hover:underline">
+                    <span class="dot" :style="{ background: c.color ?? '#94a3b8' }" /><span class="truncate">{{ c.name }}</span>
+                  </span>
+                  <span class="num text-right">{{ fmtBase(c.base) }}</span>
+                  <span class="num text-right text-xs text-muted">{{ cycle.totals.expense_base ? Math.round((c.base / cycle.totals.expense_base) * 100) : 0 }}%</span>
+                </div>
+                <div class="mt-1.5 h-1 rounded-full bg-ink/[0.05]">
+                  <div class="h-full rounded-full" :style="{ width: `${(c.base / (cycle.by_category[0]?.base || 1)) * 100}%`, background: c.color ?? '#94a3b8' }" />
+                </div>
+              </RouterLink>
+            </li>
+          </ul>
+          <EmptyState v-else compact icon="sparkle" title="Nothing spent yet" body="Your categories fill in as you log expenses." />
+        </section>
+
+        <section class="card card-pad lg:col-span-8">
+          <div class="mb-1 flex items-baseline justify-between">
+            <h2 class="section-title">Recent</h2>
+            <RouterLink to="/transactions" class="text-xs font-semibold text-muted hover:text-ink">View all →</RouterLink>
           </div>
-          <TxList :items="data.recent" />
-        </div>
+          <TxList v-if="data.recent.length" :items="data.recent" actions />
+          <EmptyState v-else compact icon="list" title="No transactions in this cycle yet" body="Log what you spend — it takes a few seconds.">
+            <button class="btn-primary" @click="ui.openQuickAdd()"><AppIcon name="plus" />Add your first expense</button>
+          </EmptyState>
+        </section>
       </div>
     </template>
 
-    <div v-else class="card text-center">
-      <h2 class="text-lg font-semibold">No pay cycle yet</h2>
-      <p class="mx-auto mt-1 max-w-md text-sm text-slate-600">
-        Record your first payday. It logs your salary and automatically splits it across your accounts using your allocation rules.
-      </p>
-      <RouterLink :to="{ name: 'rules', query: { payday: '1' } }" class="btn-primary mt-4">Record payday</RouterLink>
-      <div v-if="data.recent.length" class="mt-6 text-left">
-        <TxList :items="data.recent" />
+    <section v-else class="card card-pad">
+      <EmptyState icon="calendar" title="No pay cycle yet" body="Record your first payday. Salary Flow logs it and splits it across your wallets using your allocation rules.">
+        <RouterLink :to="{ name: 'rules', query: { payday: '1' } }" class="btn-primary">Record payday</RouterLink>
+        <RouterLink to="/rules" class="btn-secondary">Review rules first</RouterLink>
+      </EmptyState>
+      <div v-if="data.recent.length" class="mt-2 border-t border-line pt-2">
+        <TxList :items="data.recent" actions />
       </div>
-    </div>
+    </section>
   </div>
   <DashboardSkeleton v-else />
 </template>

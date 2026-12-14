@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import * as echarts from 'echarts/core';
 import { SankeyChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
@@ -10,47 +10,74 @@ echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
 
 const props = defineProps<{ data: SankeyData; format: (v: number) => string }>();
 const el = ref<HTMLDivElement>();
+/** Grow the chart with its busiest column so small nodes keep readable labels. */
+const height = computed(() => {
+  const n = props.data.nodes;
+  const accts = n.filter((x) => x.name.startsWith('acct:')).length;
+  const outs = n.filter((x) => x.name.startsWith('cat:') || x.name === 'remaining').length;
+  return Math.max(360, Math.min(760, Math.max(accts, outs) * 58));
+});
 let chart: echarts.ECharts | null = null;
 let ro: ResizeObserver | null = null;
+
+const SANS = "'Plus Jakarta Sans Variable', system-ui, sans-serif";
+const MONO = "'JetBrains Mono Variable', ui-monospace, monospace";
 
 function render() {
   if (!chart) return;
   const labels = new Map(props.data.nodes.map((n) => [n.name, n.label]));
-  const narrow = (el.value?.clientWidth ?? 800) < 520;
+  const colors = new Map(props.data.nodes.map((n) => [n.name, n.color ?? '#94a3b8']));
+  const narrow = (el.value?.clientWidth ?? 800) < 560;
+  const dot = (c: string) => `<span style="display:inline-block;width:8px;height:8px;border-radius:9px;background:${c};margin-right:6px"></span>`;
   chart.setOption(
     {
+      textStyle: { fontFamily: SANS },
       tooltip: {
         trigger: 'item',
         confine: true,
-        backgroundColor: '#ffffff',
-        borderColor: '#e2e8f0',
-        textStyle: { color: '#0f172a', fontSize: 12 },
-        formatter: (p: { dataType: string; data: { source?: string; target?: string; label?: string; value?: number }; value: number }) =>
-          p.dataType === 'edge'
-            ? `${labels.get(p.data.source!)} → ${labels.get(p.data.target!)}<br/><b>${props.format(p.value)}</b>`
-            : `${p.data.label}<br/><b>${props.format(p.value)}</b>`,
+        padding: [8, 12],
+        backgroundColor: '#0b1120',
+        borderWidth: 0,
+        textStyle: { color: '#fff', fontSize: 12, fontFamily: SANS },
+        extraCssText: 'border-radius:10px;box-shadow:0 12px 32px -8px rgba(15,23,42,.35);',
+        formatter: (p: { dataType: string; data: { source?: string; target?: string; label?: string; name?: string }; value: number }) => {
+          const v = `<div style="font-family:${MONO};font-size:13px;font-weight:600;margin-top:4px">${props.format(p.value)}</div>`;
+          if (p.dataType === 'edge') {
+            const s = p.data.source!;
+            const t = p.data.target!;
+            return `<div style="opacity:.7">${dot(colors.get(s)!)}${labels.get(s)} → ${dot(colors.get(t)!)}${labels.get(t)}</div>${v}`;
+          }
+          return `<div>${dot(colors.get(p.data.name!)!)}${p.data.label}</div>${v}`;
+        },
       },
       series: [
         {
           type: 'sankey',
-          left: 4,
-          right: narrow ? 90 : 140,
-          top: 8,
-          bottom: 8,
+          left: 2,
+          right: narrow ? 96 : 176,
+          top: 6,
+          bottom: 6,
           nodeWidth: 10,
-          nodeGap: 12,
+          nodeGap: narrow ? 10 : 14,
           nodeAlign: 'justify',
+          layoutIterations: 64,
           draggable: false,
-          emphasis: { focus: 'adjacency' },
-          data: props.data.nodes.map((n) => ({ ...n, itemStyle: { color: n.color ?? '#8a8a8a', borderRadius: 2 } })),
+          emphasis: { focus: 'adjacency', lineStyle: { opacity: 0.55 } },
+          blur: { lineStyle: { opacity: 0.06 }, itemStyle: { opacity: 0.35 } },
+          data: props.data.nodes.map((n) => ({ ...n, itemStyle: { color: n.color ?? '#94a3b8', borderRadius: 3, borderWidth: 0 } })),
           links: props.data.links,
-          lineStyle: { color: 'gradient', opacity: 0.28, curveness: 0.5 },
+          lineStyle: { color: 'gradient', opacity: 0.22, curveness: 0.55 },
           label: {
-            color: '#334155',
+            distance: 8,
+            color: '#1e293b',
+            fontFamily: SANS,
             fontSize: narrow ? 11 : 12,
+            fontWeight: 600,
+            overflow: 'truncate',
+            width: narrow ? 90 : 168,
             formatter: (p: { data: { label: string }; value: number }) =>
-              narrow ? p.data.label : `{name|${p.data.label}}\n{val|${props.format(p.value)}}`,
-            rich: { name: { color: '#334155', fontSize: 12 }, val: { color: '#64748b', fontSize: 11, padding: [2, 0, 0, 0] } },
+              narrow ? p.data.label : `${p.data.label}\n{val|${props.format(p.value)}}`,
+            rich: { val: { color: '#64748b', fontFamily: MONO, fontSize: 11, fontWeight: 500, padding: [3, 0, 0, 0] } },
           },
         },
       ],
@@ -72,10 +99,16 @@ onUnmounted(() => {
   ro?.disconnect();
   chart?.dispose();
 });
-watch(() => props.data, render, { deep: true });
+watch(
+  () => props.data,
+  () => nextTick(() => {
+    chart?.resize();
+    render();
+  }),
+  { deep: true },
+);
 </script>
 
 <template>
-  <div v-if="data.links.length" ref="el" class="h-80 w-full sm:h-96" role="img" aria-label="Money flow from salary into accounts and spending categories" />
-  <div v-else class="flex h-48 items-center justify-center text-sm text-slate-500">No flows yet for this cycle.</div>
+  <div ref="el" class="w-full" :style="{ height: `${height}px` }" role="img" aria-label="Money flow from salary into wallets and spending categories" />
 </template>

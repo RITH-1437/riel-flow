@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
+import AppIcon, { type IconName } from '@/components/AppIcon.vue';
 import DashboardSkeleton from '@/components/DashboardSkeleton.vue';
 import PageSkeleton from '@/components/PageSkeleton.vue';
 import QuickAddModal from '@/components/QuickAddModal.vue';
+import { shortDate } from '@/lib/format';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
 
@@ -11,13 +13,20 @@ const ref$ = useReferenceStore();
 const ui = useUiStore();
 const route = useRoute();
 const error = ref<string | null>(null);
+// Before the router resolves, route.path is '/' — read the real URL for the first skeleton.
+const isDashboard = computed(() => (route.matched.length ? route.path : location.pathname) === '/');
 
-const nav = [
-  { to: '/', label: 'Dashboard', icon: 'M3 12l9-9 9 9M5 10v10h14V10' },
-  { to: '/transactions', label: 'Transactions', icon: 'M4 6h16M4 12h16M4 18h10' },
-  { to: '/rules', label: 'Payday', icon: 'M12 3v18M17 7H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6' },
-  { to: '/settings', label: 'Settings', icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6' },
+const nav: { to: string; label: string; icon: IconName }[] = [
+  { to: '/', label: 'Dashboard', icon: 'home' },
+  { to: '/transactions', label: 'Transactions', icon: 'list' },
+  { to: '/rules', label: 'Payday', icon: 'split' },
+  { to: '/settings', label: 'Settings', icon: 'settings' },
 ];
+
+const cycleLabel = computed(() => {
+  const c = ref$.currentCycle;
+  return c ? `${shortDate(c.start_date)} – ${shortDate(c.end_date)}` : null;
+});
 
 async function load() {
   try {
@@ -27,15 +36,24 @@ async function load() {
     error.value = e instanceof Error ? e.message : String(e);
   }
 }
+// Keep the shell's cycle/rate pills fresh after any data change.
+watch(
+  () => ui.dataVersion,
+  () => ref$.loaded && ref$.reloadCycles().catch(() => {}),
+);
 
-// "n" opens quick add from anywhere (unless typing in a field).
+// ⌘K / Ctrl+K anywhere, or "n" when not typing, opens quick add.
 function onKey(e: KeyboardEvent) {
   const t = e.target as HTMLElement;
-  if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !ui.quickAddOpen && !['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) {
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName);
+  const cmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+  const n = e.key === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing;
+  if ((cmdK || n) && !ui.quickAddOpen && ref$.loaded) {
     e.preventDefault();
     ui.openQuickAdd();
   }
 }
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 onMounted(() => {
   load();
   window.addEventListener('keydown', onKey);
@@ -44,82 +62,113 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 </script>
 
 <template>
-  <div class="min-h-dvh pb-20 sm:pb-0">
-    <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
-      <div class="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
-        <RouterLink to="/" class="flex items-center gap-2 font-semibold tracking-tight">
+  <div class="min-h-dvh pb-24 sm:pb-10">
+    <header class="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-md">
+      <div class="mx-auto flex h-15 max-w-6xl items-center gap-3 px-4 sm:px-6">
+        <RouterLink to="/" class="flex shrink-0 items-center gap-2.5" aria-label="Salary Flow home">
           <svg viewBox="0 0 32 32" class="h-7 w-7" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#0f172a" />
-            <path d="M7 22c5 0 6-12 11-12s5 6 7 6" stroke="#34d399" stroke-width="3" fill="none" stroke-linecap="round" />
+            <rect width="32" height="32" rx="8" fill="#0b1120" />
+            <path d="M7 21.5c5 0 6-11 11-11s5 5.5 7 5.5" stroke="#10b981" stroke-width="2.75" fill="none" stroke-linecap="round" />
           </svg>
-          Salary Flow
+          <span class="text-[15px] font-bold tracking-tight">Salary Flow</span>
         </RouterLink>
-        <nav class="hidden gap-1 sm:flex">
+
+        <nav class="ml-4 hidden items-center gap-0.5 md:flex" aria-label="Main">
           <RouterLink
             v-for="n in nav"
             :key="n.to"
             :to="n.to"
-            class="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            exact-active-class="!bg-slate-900 !text-white"
+            class="rounded-lg px-3 py-1.5 text-[13px] font-semibold text-muted transition-colors hover:bg-hover hover:text-ink"
+            exact-active-class="!bg-surface !text-ink shadow-card ring-1 ring-line"
           >
             {{ n.label }}
           </RouterLink>
         </nav>
-        <button class="btn-primary ml-auto hidden sm:inline-flex" title="Quick add (N)" @click="ui.openQuickAdd()">+ Add</button>
+
+        <div class="ml-auto flex min-w-0 items-center gap-2">
+          <div v-if="ref$.loaded" class="hidden items-center gap-2 lg:flex">
+            <RouterLink v-if="cycleLabel" :to="{ name: 'transactions', query: { cycle_id: ref$.currentCycle!.id } }" class="pill hover:border-line-strong" title="Current pay cycle">
+              <span class="dot bg-good" />
+              <span class="num">{{ cycleLabel }}</span>
+            </RouterLink>
+            <RouterLink v-if="ref$.rateLabel()" to="/settings" class="pill hover:border-line-strong" title="Exchange rate used for conversions">
+              <span class="num">{{ ref$.rateLabel() }}</span>
+            </RouterLink>
+          </div>
+          <button class="btn-primary hidden sm:inline-flex" title="Quick add (N)" @click="ui.openQuickAdd()">
+            <AppIcon name="plus" />Quick Add
+            <kbd class="ml-1 rounded border border-white/20 px-1 font-mono text-[10px] text-white/60">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
+          </button>
+        </div>
       </div>
     </header>
 
-    <main class="mx-auto max-w-6xl px-4 py-5 sm:py-8">
-      <div v-if="error" class="card border-red-200 bg-red-50 text-sm text-red-800">
-        <p class="font-medium">Can't reach the API.</p>
-        <p class="mt-1">{{ error }}</p>
-        <button class="btn-ghost mt-3" @click="load">Retry</button>
+    <main class="mx-auto max-w-6xl px-4 pt-5 sm:px-6 sm:pt-7">
+      <div v-if="error" class="card card-pad mx-auto mt-6 max-w-lg text-sm">
+        <div class="flex items-start gap-3">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bad/10 text-bad-ink"><AppIcon name="alert" /></span>
+          <div class="min-w-0">
+            <p class="text-[15px] font-bold">Can't reach your Salary Flow server</p>
+            <p class="mt-1 text-muted">Your data is safe in <code class="num text-xs">data/finance.db</code>; the app just can't talk to the backend right now.</p>
+          </div>
+        </div>
+        <ul class="mt-4 space-y-1.5 rounded-xl bg-canvas p-3.5 text-[13px] text-ink-2">
+          <li>• Docker: run <code class="num text-xs">docker compose ps</code> — the backend should be <i>healthy</i>.</li>
+          <li>• Dev: make sure <code class="num text-xs">npm run dev</code> is running in <code class="num text-xs">backend/</code>.</li>
+          <li>• On another device? Check you're on the same Wi-Fi or Tailscale is connected.</li>
+          <li>• Only run one backend at a time against the same database file.</li>
+        </ul>
+        <p class="num mt-3 truncate text-xs text-faint">{{ error }}</p>
+        <button class="btn-primary mt-4" @click="load">Try again</button>
       </div>
       <RouterView v-else-if="ref$.loaded" />
       <template v-else>
-        <DashboardSkeleton v-if="route.path === '/'" />
+        <DashboardSkeleton v-if="isDashboard" />
         <PageSkeleton v-else />
       </template>
     </main>
 
     <!-- mobile tab bar -->
-    <nav class="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] sm:hidden">
-      <RouterLink
-        v-for="(n, i) in nav.slice(0, 2)"
-        :key="i"
-        :to="n.to"
-        class="flex flex-col items-center gap-0.5 py-2 text-[11px] text-slate-500"
-        exact-active-class="!text-slate-900 font-medium"
-      >
-        <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path :d="n.icon" /></svg>
-        {{ n.label }}
-      </RouterLink>
-      <div class="flex items-center justify-center">
-        <button class="-mt-6 flex h-12 w-12 items-center justify-center rounded-full bg-slate-900 text-2xl text-white shadow-lg" aria-label="Quick add" @click="ui.openQuickAdd()">+</button>
-      </div>
-      <RouterLink
-        v-for="(n, i) in nav.slice(2)"
-        :key="i + 2"
-        :to="n.to"
-        class="flex flex-col items-center gap-0.5 py-2 text-[11px] text-slate-500"
-        exact-active-class="!text-slate-900 font-medium"
-      >
-        <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path :d="n.icon" /></svg>
-        {{ n.label }}
-      </RouterLink>
+    <nav class="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
+      <template v-for="(n, i) in nav" :key="n.to">
+        <div v-if="i === 2" class="flex items-center justify-center">
+          <button class="-mt-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-ink text-white shadow-pop" aria-label="Quick add" @click="ui.openQuickAdd()">
+            <AppIcon name="plus" :size="22" />
+          </button>
+        </div>
+        <RouterLink :to="n.to" class="flex flex-col items-center gap-1 py-2.5 text-[10.5px] font-semibold text-faint" exact-active-class="!text-ink">
+          <AppIcon :name="n.icon" :size="20" />
+          {{ n.label }}
+        </RouterLink>
+      </template>
     </nav>
 
     <QuickAddModal v-if="ui.quickAddOpen && ref$.loaded" />
 
     <div class="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex flex-col items-center gap-2 px-4 sm:bottom-6" aria-live="polite">
-      <div
-        v-for="t in ui.toasts"
-        :key="t.id"
-        class="rounded-lg px-4 py-2 text-sm shadow-lg"
-        :class="t.tone === 'error' ? 'bg-red-700 text-white' : 'bg-slate-900 text-white'"
+      <TransitionGroup
+        enter-from-class="translate-y-2 opacity-0"
+        enter-active-class="transition duration-200"
+        leave-to-class="opacity-0"
+        leave-active-class="transition duration-150"
       >
-        {{ t.text }}
-      </div>
+        <div
+          v-for="t in ui.toasts"
+          :key="t.id"
+          class="flex items-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold text-white shadow-pop"
+          :class="t.tone === 'error' ? 'bg-bad-ink' : 'bg-ink'"
+        >
+          <AppIcon :name="t.tone === 'error' ? 'alert' : 'check'" :class="t.tone === 'error' ? '' : 'text-good'" />
+          <span>{{ t.text }}</span>
+          <button
+            v-if="t.action"
+            class="pointer-events-auto -my-1 -mr-1.5 ml-2 rounded-lg px-2.5 py-1 text-[13px] font-bold text-good hover:bg-white/10"
+            @click="ui.runAction(t)"
+          >
+            {{ t.action.label }}
+          </button>
+        </div>
+      </TransitionGroup>
     </div>
   </div>
 </template>
