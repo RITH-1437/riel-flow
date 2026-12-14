@@ -1,13 +1,22 @@
+name: riel-flow
+
 services:
   backend:
     build: ./backend
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Phnom_Penh}
-      DB_PATH: /app/data/finance.db
+      DB_PATH: /app/data/finance.db # SQLite in WAL mode (see backend/src/db/index.ts)
       LOG_LEVEL: info
     volumes:
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
     # Not published: the frontend proxies /api. Uncomment to hit the API directly.
     # ports:
     #   - "3000:3000"
@@ -19,4 +28,12 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${APP_PORT:-8080}:80"   # binds 0.0.0.0 → reachable over LAN and Tailscale
+      - "0.0.0.0:${APP_PORT:-8080}:80" # reachable over LAN and Tailscale
+    healthcheck:
+      # Healthy only when nginx serves the app AND proxies /api through to the backend.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s

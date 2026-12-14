@@ -21,6 +21,7 @@ flowchart LR
 | `TZ` | `Asia/Phnom_Penh` | Defines "today" & payday |
 
 📱 **On your phone:** follow [docs/TAILSCALE.md](docs/TAILSCALE.md), then *Add to Home Screen* to get the app icon, full-screen.
+⚡ **Auto-start on sign-in:** `scripts\install-autostart.ps1` once, then `scripts\salary-flow.ps1` for status. See [docs/AUTOSTART.md](docs/AUTOSTART.md).
 
 **Local dev:** `backend/ → npm run dev` (:3000) · `frontend/ → npm run dev` (:5173, proxies `/api`)
 

@@ -1,0 +1,19 @@
+# systemd *user* service: starts Salary Flow when you log in.
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   sed "s#@ROOT@#$PWD#" scripts/linux/salary-flow.service > ~/.config/systemd/user/salary-flow.service
+#   systemctl --user daemon-reload && systemctl --user enable --now salary-flow.service
+# (Docker itself: sudo systemctl enable --now docker)
+[Unit]
+Description=Salary Flow (docker compose up)
+After=default.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=@ROOT@
+ExecStart=@ROOT@/scripts/start-on-login.sh
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target
