@@ -22,6 +22,15 @@ flowchart LR
 
 **Local dev:** `backend/ → npm run dev` (:3000) · `frontend/ → npm run dev` (:5173, proxies `/api`)
 
+```mermaid
+flowchart LR
+    DEV["npm run dev<br/>(tsx, src/)"] --> DDB[("data/finance.dev.db")]
+    DOCK["Docker / npm start<br/>(dist/)"] --> PDB[("data/finance.db")]
+    ENV["DB_PATH=…"] -.->|overrides both| DDB & PDB
+```
+
+Dev and Docker never share a database file, so both can run at once.
+
 ---
 
 ## 🏗️ Architecture

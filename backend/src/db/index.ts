@@ -4,7 +4,15 @@ import path from 'node:path';
 import { migrate } from './migrations.js';
 import { seed } from './seed.js';
 
-export const DB_PATH = path.resolve(process.env.DB_PATH ?? path.join(process.cwd(), '..', 'data', 'finance.db'));
+/**
+ * Running from source (`npm run dev` via tsx) uses its own dev database, so a dev server can never
+ * share a file with the Docker/production backend (SQLite WAL can't be shared across Windows and
+ * WSL/Docker). The compiled build (dist/) uses finance.db. DB_PATH always wins.
+ */
+export const IS_DEV_BUILD = /[\\/]src[\\/]db[\\/]index\.ts$/.test(new URL(import.meta.url).pathname);
+export const DB_PATH = path.resolve(
+  process.env.DB_PATH ?? path.join(process.cwd(), '..', 'data', IS_DEV_BUILD ? 'finance.dev.db' : 'finance.db'),
+);
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
