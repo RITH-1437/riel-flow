@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import SkeletonBlock from '@/components/SkeletonBlock.vue';
+import SkeletonList from '@/components/SkeletonList.vue';
 import TxList from '@/components/TxList.vue';
 import { api, qs } from '@/lib/api';
 import { shortDate } from '@/lib/format';
@@ -18,6 +20,7 @@ const KEYS = ['q', 'kind', 'account_id', 'category_id', 'cycle_id', 'from', 'to'
 type Filters = Record<(typeof KEYS)[number], string>;
 const f = reactive<Filters>(Object.fromEntries(KEYS.map((k) => [k, String(route.query[k] ?? '')])) as Filters);
 const page = ref<TxPage | null>(null);
+const loading = ref(true);
 const offset = ref(0);
 const cycles = ref<Cycle[]>([]);
 api.get<Cycle[]>('/cycles').then((c) => (cycles.value = c), ui.fail);
@@ -25,10 +28,13 @@ api.get<Cycle[]>('/cycles').then((c) => (cycles.value = c), ui.fail);
 const params = computed(() => ({ ...f, limit: PAGE, offset: offset.value }));
 
 async function load() {
+  loading.value = true;
   try {
     page.value = await api.get<TxPage>(`/transactions${qs(params.value)}`);
   } catch (e) {
     ui.fail(e);
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -97,12 +103,17 @@ const csvHref = computed(() => `/api/transactions.csv${qs({ ...f })}`);
         <span>Income <b class="text-emerald-700 num">{{ ref$.money(page.totals.income, page.totals.base_currency) }}</b></span>
         <span>Expenses <b class="text-slate-900 num">{{ ref$.money(page.totals.expense, page.totals.base_currency) }}</b></span>
       </div>
-      <TxList :items="page.items" />
+      <SkeletonList v-if="loading" :rows="Math.min(Math.max(page.items.length, 4), 10)" />
+      <TxList v-else :items="page.items" />
       <div v-if="page.count > PAGE" class="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
         <button class="btn-ghost" :disabled="offset === 0" @click="offset = Math.max(0, offset - PAGE)">← Newer</button>
         <span class="text-slate-500 num">{{ offset + 1 }}–{{ Math.min(offset + PAGE, page.count) }} of {{ page.count }}</span>
         <button class="btn-ghost" :disabled="offset + PAGE >= page.count" @click="offset += PAGE">Older →</button>
       </div>
+    </div>
+    <div v-else class="card">
+      <div class="mb-3 flex gap-5"><SkeletonBlock class="h-4 w-28" /><SkeletonBlock class="h-4 w-32" /><SkeletonBlock class="h-4 w-32" /></div>
+      <SkeletonList :rows="10" />
     </div>
   </div>
 </template>

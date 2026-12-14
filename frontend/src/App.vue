@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
+import DashboardSkeleton from '@/components/DashboardSkeleton.vue';
+import PageSkeleton from '@/components/PageSkeleton.vue';
 import QuickAddModal from '@/components/QuickAddModal.vue';
 import { useReferenceStore } from '@/stores/reference';
 import { useUiStore } from '@/stores/ui';
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
+const route = useRoute();
 const error = ref<string | null>(null);
 
 const nav = [
@@ -72,7 +76,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
         <button class="btn-ghost mt-3" @click="load">Retry</button>
       </div>
       <RouterView v-else-if="ref$.loaded" />
-      <div v-else class="py-20 text-center text-sm text-slate-500">Loading…</div>
+      <template v-else>
+        <DashboardSkeleton v-if="route.path === '/'" />
+        <PageSkeleton v-else />
+      </template>
     </main>
 
     <!-- mobile tab bar -->

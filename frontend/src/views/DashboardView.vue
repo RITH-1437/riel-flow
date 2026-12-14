@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import BudgetBars from '@/components/BudgetBars.vue';
+import DashboardSkeleton from '@/components/DashboardSkeleton.vue';
 import PaydayCountdown from '@/components/PaydayCountdown.vue';
 import SankeyChart from '@/components/SankeyChart.vue';
 import TxList from '@/components/TxList.vue';
@@ -151,5 +152,5 @@ const pace = computed(() => (cycle.value ? cycle.value.period.days_elapsed / cyc
       </div>
     </div>
   </div>
-  <div v-else class="py-20 text-center text-sm text-slate-500">Loading…</div>
+  <DashboardSkeleton v-else />
 </template>

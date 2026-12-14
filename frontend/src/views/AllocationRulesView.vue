@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import BaseModal from '@/components/BaseModal.vue';
+import SkeletonBlock from '@/components/SkeletonBlock.vue';
 import { api } from '@/lib/api';
 import { longDate, shortDate, todayISO } from '@/lib/format';
 import { useReferenceStore } from '@/stores/reference';
@@ -22,14 +23,18 @@ const pay = reactive({
 });
 const plan = ref<SplitPlan | null>(null);
 const running = ref(false);
+const previewing = ref(false);
 
 async function preview() {
   if (!(Number(pay.amount) > 0) || !pay.account_id) return (plan.value = null);
+  previewing.value = true;
   try {
     plan.value = await api.post<SplitPlan>('/payday/preview', { amount: Number(pay.amount), account_id: pay.account_id });
   } catch (e) {
     plan.value = null;
     ui.fail(e);
+  } finally {
+    previewing.value = false;
   }
 }
 let t: ReturnType<typeof setTimeout>;
@@ -131,11 +136,14 @@ const describe = (r: Rule) => (r.method === 'percent' ? `${r.value}% of salary` 
 
 // ------------------------------------------------------------ cycles
 const cycles = ref<Cycle[]>([]);
+const cyclesLoaded = ref(false);
 async function loadCycles() {
   try {
     cycles.value = await api.get<Cycle[]>('/cycles');
   } catch (e) {
     ui.fail(e);
+  } finally {
+    cyclesLoaded.value = true;
   }
 }
 loadCycles();
@@ -193,7 +201,13 @@ async function deleteCycle(c: Cycle) {
 
         <div class="rounded-xl bg-slate-50 p-4">
           <p class="mb-2 text-xs font-medium tracking-wide text-slate-500 uppercase">Split preview</p>
-          <template v-if="plan">
+          <div v-if="previewing && !plan" class="space-y-3" aria-busy="true">
+            <div v-for="i in 6" :key="i" class="flex justify-between">
+              <div class="space-y-1"><SkeletonBlock class="h-3.5 w-28" /><SkeletonBlock class="h-3 w-20" /></div>
+              <SkeletonBlock class="h-3.5 w-14" />
+            </div>
+          </div>
+          <template v-else-if="plan">
             <table class="w-full text-sm">
               <tbody>
                 <tr v-for="l in plan.lines" :key="l.rule_id" class="border-b border-slate-200/70">
@@ -275,7 +289,14 @@ async function deleteCycle(c: Cycle) {
               <button class="btn-danger px-2 py-1 text-xs" @click="deleteCycle(c)">Delete</button>
             </td>
           </tr>
-          <tr v-if="!cycles.length">
+          <template v-if="!cyclesLoaded">
+            <tr v-for="i in 3" :key="`sk${i}`" class="border-t border-slate-100" aria-hidden="true">
+              <td class="py-2.5"><SkeletonBlock class="h-3.5 w-40" /></td>
+              <td class="py-2.5"><SkeletonBlock class="ml-auto h-3.5 w-16" /></td>
+              <td />
+            </tr>
+          </template>
+          <tr v-else-if="!cycles.length">
             <td colspan="3" class="py-3 text-slate-500">No paydays recorded yet.</td>
           </tr>
         </tbody>
