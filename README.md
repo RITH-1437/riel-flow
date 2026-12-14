@@ -52,15 +52,57 @@ flowchart TD
     CAP --> U["Remainder → stays as Unallocated"]
 ```
 
-**Default rules (seeded, editable):**
+**Default buckets (seeded, editable) — example with $1,000:**
 
 ```mermaid
 flowchart LR
-    S["Salary $1,200"] -->|"20%"| SV["Savings $240"]
-    S -->|"$100 → ×4100"| CR["Cash Riel 410,000៛"]
-    S -->|"40%"| DS["Daily Spending $480"]
-    S -->|"rest"| PR["Payroll $380 (Unallocated)"]
+    S["💰 Salary $1,000"]
+
+    subgraph SAVE["🏦 Savings 25% + goals"]
+        PS["Personal Saving 15% · $150"]
+        EF["Emergency Fund 5% · $50"]
+        IV["Investment 5% · $50"]
+        GS["Goal Saving · $30"]
+        GC["Gifts & Ceremonies 2% · $20"]
+    end
+
+    subgraph NEED["🏠 Needs (stay in Payroll / Cash Riel)"]
+        RH["Rent / Housing · $200"]
+        UT["Utilities · $40"]
+        FS["Family Support · $50 → 205,000៛"]
+        FG["Food & Groceries · $150 → 615,000៛"]
+        TP["Transport · $40 → 164,000៛"]
+    end
+
+    subgraph WANT["🎉 Daily & wants 18%"]
+        DS["Daily Spending 10% · $100"]
+        EN["Entertainment 5% · $50"]
+        SH["Shopping & Personal Care 3% · $30"]
+    end
+
+    S --> SAVE
+    S --> NEED
+    S --> WANT
+    S --> UN["Unallocated · $40"]
 ```
+
+| Order | Rule | Type | → Account |
+|---|---|---|---|
+| 1 | Personal Saving | 15% | Savings |
+| 2 | Emergency Fund | 5% | Emergency Fund |
+| 3 | Investment | 5% | Investment |
+| 4 | Rent / Housing | $200 | Payroll |
+| 5 | Utilities | $40 | Payroll |
+| 6 | Loan / Installment *(off)* | $50 | Payroll |
+| 7 | Insurance / Health *(off)* | $15 | Payroll |
+| 8 | Family Support | $50 | Cash Riel (KHR) |
+| 9 | Food & Groceries | $150 | Cash Riel (KHR) |
+| 10 | Transport | $40 | Cash Riel (KHR) |
+| 11 | Goal Saving | $30 | Goals |
+| 12 | Daily Spending | 10% | Daily Spending |
+| 13 | Entertainment | 5% | Daily Spending |
+| 14 | Shopping & Personal Care | 3% | Daily Spending |
+| 15 | Gifts & Ceremonies | 2% | Goals |
 
 ---
 
