@@ -1,0 +1,21 @@
+import { createApp } from 'vue';
+import { createPinia } from 'pinia';
+import { createRouter, createWebHistory } from 'vue-router';
+import App from './App.vue';
+import './style.css';
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', name: 'dashboard', component: () => import('./views/DashboardView.vue'), meta: { title: 'Dashboard' } },
+    { path: '/transactions', name: 'transactions', component: () => import('./views/TransactionsView.vue'), meta: { title: 'Transactions' } },
+    { path: '/rules', name: 'rules', component: () => import('./views/AllocationRulesView.vue'), meta: { title: 'Payday & Rules' } },
+    { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Settings' } },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
+  ],
+});
+router.afterEach((to) => {
+  document.title = `${to.meta.title ?? ''} · Salary Flow`;
+});
+
+createApp(App).use(createPinia()).use(router).mount('#app');

@@ -1,0 +1,22 @@
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+      DB_PATH: /app/data/finance.db
+      LOG_LEVEL: info
+    volumes:
+      - ./data:/app/data
+    # Not published: the frontend proxies /api. Uncomment to hit the API directly.
+    # ports:
+    #   - "3000:3000"
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:80"   # binds 0.0.0.0 → reachable over LAN and Tailscale
