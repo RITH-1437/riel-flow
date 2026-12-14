@@ -20,6 +20,8 @@ flowchart LR
 | `APP_PORT` | `8080` | Web port |
 | `TZ` | `Asia/Phnom_Penh` | Defines "today" & payday |
 
+📱 **On your phone:** follow [docs/TAILSCALE.md](docs/TAILSCALE.md), then *Add to Home Screen* to get the app icon, full-screen.
+
 **Local dev:** `backend/ → npm run dev` (:3000) · `frontend/ → npm run dev` (:5173, proxies `/api`)
 
 ```mermaid
