@@ -19,6 +19,9 @@ function string(o: Obj, k: string, max = 200): string | undefined {
   return t || undefined;
 }
 
+/** Largest magnitude any amount/rate may have (keeps values finite and balances meaningful). */
+export const MAX_NUMBER = 1e12;
+
 interface NumOpts {
   min?: number;
   max?: number;
@@ -34,6 +37,7 @@ function number(o: Obj, k: string, opts: NumOpts = {}): number | undefined {
   if (opts.positive && n <= 0) throw fail(k, 'must be greater than 0');
   if (opts.min !== undefined && n < opts.min) throw fail(k, `must be ≥ ${opts.min}`);
   if (opts.max !== undefined && n > opts.max) throw fail(k, `must be ≤ ${opts.max}`);
+  if (Math.abs(n) > MAX_NUMBER) throw fail(k, 'is too large (max 1,000,000,000,000)');
   return n;
 }
 

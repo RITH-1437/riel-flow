@@ -71,18 +71,23 @@ export function run(sql: string, params: Record<string, unknown> = {}) {
 let depth = 0;
 /** Run fn inside a transaction (nested calls use savepoints). */
 export function tx<T>(fn: () => T): T {
+  const outer = depth === 0;
   const sp = `sp${depth}`;
-  db.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
+  db.exec(outer ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
   depth++;
   try {
     const r = fn();
-    depth--;
-    db.exec(depth === 0 ? 'COMMIT' : `RELEASE ${sp}`);
+    db.exec(outer ? 'COMMIT' : `RELEASE ${sp}`);
     return r;
   } catch (e) {
-    depth--;
-    db.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${sp}; RELEASE ${sp}`);
+    try {
+      db.exec(outer ? 'ROLLBACK' : `ROLLBACK TO ${sp}; RELEASE ${sp}`);
+    } catch {
+      // Already rolled back (e.g. SQLite aborted the transaction); keep the original error.
+    }
     throw e;
+  } finally {
+    depth--;
   }
 }
 

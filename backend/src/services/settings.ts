@@ -59,6 +59,11 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 function rebase(newBase: string) {
   const nb = get<{ per_base: number }>('SELECT per_base FROM currencies WHERE code = :c', { c: newBase });
   if (!nb) throw badRequest(`Unknown currency ${newBase}`);
-  run('UPDATE currencies SET per_base = per_base / :f', { f: nb.per_base });
-  run('UPDATE currencies SET per_base = 1 WHERE code = :c', { c: newBase });
+  // Snap to 10 significant digits so a round trip (USD -> KHR -> USD) gives back exactly 4100, not
+  // 4099.999999999999 or 4100.00000001. 10 digits is far finer than any exchange rate needs.
+  for (const c of all<{ code: string; per_base: number }>('SELECT code, per_base FROM currencies'))
+    run('UPDATE currencies SET per_base = :p WHERE code = :c', {
+      c: c.code,
+      p: c.code === newBase ? 1 : Number((c.per_base / nb.per_base).toPrecision(10)),
+    });
 }

@@ -17,9 +17,9 @@ const error = ref<string | null>(null);
 const isDashboard = computed(() => (route.matched.length ? route.path : location.pathname) === '/');
 
 const nav: { to: string; label: string; short: string; icon: IconName }[] = [
-  { to: '/', label: 'Dashboard', short: 'Home', icon: 'home' },
-  { to: '/transactions', label: 'Transactions', short: 'Activity', icon: 'list' },
-  { to: '/rules', label: 'Payday', short: 'Payday', icon: 'split' },
+  { to: '/', label: 'Home', short: 'Home', icon: 'home' },
+  { to: '/transactions', label: 'Activity', short: 'Activity', icon: 'list' },
+  { to: '/rules', label: 'Payday', short: 'Payday', icon: 'calendar' },
   { to: '/settings', label: 'Settings', short: 'Settings', icon: 'settings' },
 ];
 
@@ -108,18 +108,21 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
         <div class="flex items-start gap-3">
           <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bad/10 text-bad-ink"><AppIcon name="alert" /></span>
           <div class="min-w-0">
-            <p class="text-[15px] font-bold">Can't reach your Salary Flow server</p>
-            <p class="mt-1 text-muted">Your data is safe in <code class="num text-xs">data/finance.db</code>; the app just can't talk to the backend right now.</p>
+            <p class="text-[15px] font-bold">Salary Flow can't reach its server</p>
+            <p class="mt-1 text-muted">If you're away from home, open Tailscale and try again. Your data is safe — the app just can't connect right now.</p>
           </div>
         </div>
-        <ul class="mt-4 space-y-1.5 rounded-xl bg-canvas p-3.5 text-[13px] text-ink-2">
-          <li>• Docker: run <code class="num text-xs">docker compose ps</code> — the backend should be <i>healthy</i>.</li>
-          <li>• Dev: make sure <code class="num text-xs">npm run dev</code> is running in <code class="num text-xs">backend/</code>.</li>
-          <li>• On another device? Check you're on the same Wi-Fi or Tailscale is connected.</li>
-          <li>• Only run one backend at a time against the same database file.</li>
-        </ul>
-        <p class="num mt-3 truncate text-xs text-faint">{{ error }}</p>
         <button class="btn-primary mt-4" @click="load">Try again</button>
+        <details class="mt-4 text-[13px]">
+          <summary class="cursor-pointer font-semibold text-muted">Technical details</summary>
+          <ul class="mt-2 space-y-1.5 rounded-xl bg-canvas p-3.5 text-ink-2">
+            <li>• Docker: run <code class="num text-xs">docker compose ps</code> — the backend should be <i>healthy</i>.</li>
+            <li>• Dev: make sure <code class="num text-xs">npm run dev</code> is running in <code class="num text-xs">backend/</code>.</li>
+            <li>• On another device? Check you're on the same Wi-Fi or Tailscale is connected.</li>
+            <li>• Only run one backend at a time against the same database file (<code class="num text-xs">data/finance.db</code>).</li>
+          </ul>
+          <p class="num mt-3 truncate text-xs text-muted">{{ error }}</p>
+        </details>
       </div>
       <RouterView v-else-if="ref$.loaded" />
       <template v-else>
@@ -132,11 +135,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
     <nav class="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
       <template v-for="(n, i) in nav" :key="n.to">
         <div v-if="i === 2" class="flex items-center justify-center">
-          <button class="-mt-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-ink text-white shadow-pop" aria-label="Quick add" @click="ui.openQuickAdd()">
+          <button class="-mt-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-ink text-white shadow-pop" aria-label="Add expense, income or transfer" @click="ui.openQuickAdd()">
             <AppIcon name="plus" :size="22" />
           </button>
         </div>
-        <RouterLink :to="n.to" class="flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-faint" exact-active-class="!text-ink" :aria-label="n.label">
+        <RouterLink :to="n.to" class="flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-muted" exact-active-class="!text-ink">
           <AppIcon :name="n.icon" :size="22" />
           {{ n.short }}
         </RouterLink>

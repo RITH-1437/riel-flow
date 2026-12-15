@@ -20,7 +20,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; code?: string; errstr?:
   if (err.code === 'ERR_SQLITE_ERROR') {
     const msg = err.message;
     if (/FOREIGN KEY/i.test(msg))
-      return reply.code(409).send({ error: 'This record is still referenced by other data (archive it instead, or remove what uses it first).' });
+      return reply.code(409).send({ error: 'This is still used by other data — remove what uses it first.' });
     if (/UNIQUE/i.test(msg)) return reply.code(409).send({ error: 'A record with that name already exists.' });
     if (/CHECK/i.test(msg)) return reply.code(400).send({ error: `Invalid value: ${msg}` });
   }

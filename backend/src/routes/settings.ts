@@ -56,6 +56,14 @@ export default async function settingsRoutes(app: FastifyInstance) {
   app.delete('/currencies/:code', async (r, reply) => {
     const code = (r.params as { code: string }).code.toUpperCase();
     if (code === getSettings().base_currency) throw badRequest('Cannot delete the base currency');
+    if (
+      get(
+        `SELECT 1 FROM accounts WHERE currency = :code UNION ALL SELECT 1 FROM allocation_rules WHERE currency = :code
+         UNION ALL SELECT 1 FROM cycles WHERE salary_currency = :code LIMIT 1`,
+        { code },
+      )
+    )
+      throw conflict(`${code} is still used by a wallet, rule or past payday — remove what uses it first.`);
     tx(() => {
       if (!run('DELETE FROM currencies WHERE code = :code', { code }).changes) throw notFound('Currency');
     });
@@ -83,6 +91,10 @@ export default async function settingsRoutes(app: FastifyInstance) {
     const existing = get<Record<string, unknown>>('SELECT * FROM categories WHERE id = :id', { id });
     if (!existing) throw notFound('Category');
     const c = readCategory({ ...existing, ...asObject(r.body) });
+    if (c.kind !== existing.kind && get('SELECT 1 FROM transactions WHERE category_id = :id LIMIT 1', { id }))
+      throw conflict(
+        `This category is already used by ${existing.kind} transactions, so it can't become ${c.kind}. Add a new ${c.kind} category instead.`,
+      );
     run('UPDATE categories SET name = :name, kind = :kind, color = :color WHERE id = :id', { ...c, id });
     return get('SELECT * FROM categories WHERE id = :id', { id });
   });

@@ -3,9 +3,12 @@ import type { Currency } from '@/types';
 export function money(amount: number, code: string, currencies: Currency[] | Map<string, Currency>, opts: { sign?: boolean } = {}) {
   const c = currencies instanceof Map ? currencies.get(code) : currencies.find((x) => x.code === code);
   const decimals = c?.decimals ?? 2;
-  const abs = Math.abs(amount).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  // Round first so float residue (-0.0000001) never shows as "−$0.00"; `|| 0` drops negative zero.
+  const f = 10 ** decimals;
+  const rounded = Math.round(amount * f) / f || 0;
+  const abs = Math.abs(rounded).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   const sym = c?.symbol ?? code;
-  const sign = amount < 0 ? '−' : opts.sign && amount > 0 ? '+' : '';
+  const sign = rounded < 0 ? '−' : opts.sign && rounded > 0 ? '+' : '';
   // Riel is conventionally written after the number; most others before.
   return code === 'KHR' ? `${sign}${abs} ${sym}` : `${sign}${sym}${abs}`;
 }

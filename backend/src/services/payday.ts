@@ -1,5 +1,5 @@
 import { all, get, run, tx } from '../db/index.js';
-import { addDays, paydayAfter, paydayOnOrAfter, today } from '../lib/dates.js';
+import { addDays, paydayAfter, paydayOnOrAfter, scheduledPaydayFor, today } from '../lib/dates.js';
 import { conflict, notFound } from '../lib/http.js';
 import { getAccount } from './accounts.js';
 import { Fx } from './currency.js';
@@ -67,10 +67,13 @@ export function planSplit(amount: number, incomeAccountId: number, fx = new Fx()
         ? fx.round((gross * r.value) / 100, cur)
         : fx.convert(r.value, r.currency ?? r.account_currency, cur);
     const take = Math.min(want, remaining);
+    // Same-currency fixed rule that isn't capped: deliver the exact amount (no round trip via salary currency).
+    const ruleCur = r.method === 'fixed' ? (r.currency ?? r.account_currency) : null;
+    const exact = take === want && ruleCur === r.account_currency ? fx.round(r.value, r.account_currency) : null;
     if (take < want)
       warnings.push(
         take <= 0
-          ? `"${r.name}" skipped: nothing left to allocate`
+          ? `"${r.name}": no money left to allocate`
           : `"${r.name}" capped at ${take} ${cur} (wanted ${want})`,
       );
     if (take <= 0) continue;
@@ -84,7 +87,7 @@ export function planSplit(amount: number, incomeAccountId: number, fx = new Fx()
       account_name: r.account_name,
       account_currency: r.account_currency,
       amount: take,
-      to_amount: fx.convert(take, cur, r.account_currency),
+      to_amount: exact ?? fx.convert(take, cur, r.account_currency),
       stays_in_income_account: r.target_account_id === incomeAccountId,
     });
   }
@@ -109,8 +112,10 @@ export function runPayday(input: PaydayInput): number {
     const s = getSettings();
     const plan = planSplit(input.amount, input.account_id, fx);
 
-    // Cycle ends the day before the next scheduled payday, or before an already-recorded later cycle.
-    let end = addDays(paydayAfter(input.date, s.payday_day, s.payday_adjust), -1);
+    // Cycle ends the day before the scheduled payday after the one this salary belongs to (so an
+    // early salary still covers a full cycle), or before an already-recorded later cycle.
+    const scheduled = scheduledPaydayFor(input.date, s.payday_day, s.payday_adjust);
+    let end = addDays(paydayAfter(scheduled, s.payday_day, s.payday_adjust), -1);
     const later = get<{ start_date: string }>(
       'SELECT start_date FROM cycles WHERE start_date > :d ORDER BY start_date LIMIT 1',
       { d: input.date },
@@ -118,13 +123,19 @@ export function runPayday(input: PaydayInput): number {
     if (later && addDays(later.start_date, -1) < end) end = addDays(later.start_date, -1);
     if (end < input.date) end = input.date;
 
-    // Close the previous cycle the day before this one starts.
-    run(
-      `UPDATE cycles SET end_date = :end
-       WHERE id = (SELECT id FROM cycles WHERE start_date < :d ORDER BY start_date DESC LIMIT 1)
-         AND end_date >= :d`,
-      { d: input.date, end: addDays(input.date, -1) },
+    // Close the latest earlier cycle the day before this one starts. A salary that belongs to the
+    // payday right after that cycle's own (on time, early or late) stretches it so no days fall
+    // between cycles; after a longer gap (missed months) the old cycle is only shortened, never grown.
+    const prev = get<{ id: number; start_date: string; end_date: string }>(
+      'SELECT id, start_date, end_date FROM cycles WHERE start_date < :d ORDER BY start_date DESC LIMIT 1',
+      { d: input.date },
     );
+    if (prev) {
+      const prevNext = paydayAfter(scheduledPaydayFor(prev.start_date, s.payday_day, s.payday_adjust), s.payday_day, s.payday_adjust);
+      const adjacent = scheduled <= prevNext;
+      if (adjacent || prev.end_date >= input.date)
+        run('UPDATE cycles SET end_date = :end WHERE id = :id', { id: prev.id, end: addDays(input.date, -1) });
+    }
 
     const cycleId = run(
       `INSERT INTO cycles (start_date, end_date, salary_amount, salary_currency, income_account_id, note, rates)
@@ -255,7 +266,9 @@ export function currentCycle(): Cycle | undefined {
 export function nextPayday() {
   const s = getSettings();
   const t = today();
-  const date = paydayOnOrAfter(t, s.payday_day, s.payday_adjust);
+  // A recorded cycle that covers today (e.g. after an early salary) decides when the next one is due.
+  const c = currentCycle();
+  const date = c && c.end_date >= t ? addDays(c.end_date, 1) : paydayOnOrAfter(t, s.payday_day, s.payday_adjust);
   const days = Math.round((Date.parse(date) - Date.parse(t)) / 86_400_000);
   return { today: t, date, days };
 }

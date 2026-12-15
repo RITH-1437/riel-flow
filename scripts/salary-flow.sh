@@ -3,7 +3,9 @@
 #   scripts/salary-flow.sh [status|up|restart|rebuild|logs|stop]   (default: status)
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORT="${APP_PORT:-8080}"
+# APP_PORT from the environment, else from the repo's .env (as docker compose reads it), else 8080.
+PORT="${APP_PORT:-$(sed -n 's/^[[:space:]]*APP_PORT[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([0-9][0-9]*\).*/\1/p' "$ROOT/.env" 2>/dev/null | tail -n 1)}"
+PORT="${PORT:-8080}"
 cd "$ROOT" || exit 1
 cmd="${1:-status}"
 case "$cmd" in

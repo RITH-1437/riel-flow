@@ -1,5 +1,6 @@
 import { all, get } from '../db/index.js';
 import { notFound } from '../lib/http.js';
+import { Fx } from './currency.js';
 
 export interface Account {
   id: number;
@@ -26,12 +27,19 @@ const BALANCE_SQL = `
     AS balance
   FROM accounts a`;
 
+/** Rounds away float residue (e.g. -0.0000001) to the account currency's decimals. */
+function rounded(a: AccountWithBalance, fx: Fx): AccountWithBalance {
+  const balance = fx.round(a.balance, a.currency);
+  return { ...a, balance: balance === 0 ? 0 : balance };
+}
+
 export function listAccounts(): AccountWithBalance[] {
-  return all<AccountWithBalance>(`${BALANCE_SQL} ORDER BY a.archived, a.sort_order, a.id`);
+  const fx = new Fx();
+  return all<AccountWithBalance>(`${BALANCE_SQL} ORDER BY a.archived, a.sort_order, a.id`).map((a) => rounded(a, fx));
 }
 
 export function getAccount(id: number): AccountWithBalance {
   const a = get<AccountWithBalance>(`${BALANCE_SQL} WHERE a.id = :id`, { id });
   if (!a) throw notFound('Account');
-  return a;
+  return rounded(a, new Fx());
 }

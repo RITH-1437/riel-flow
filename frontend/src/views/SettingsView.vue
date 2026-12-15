@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import AppIcon from '@/components/AppIcon.vue';
 import BaseModal from '@/components/BaseModal.vue';
 import { api } from '@/lib/api';
@@ -10,6 +11,27 @@ import type { Account, AccountKind, Category, Currency, Settings } from '@/types
 
 const ref$ = useReferenceStore();
 const ui = useUiStore();
+const route = useRoute();
+
+// /settings#wallets etc.: on a cold start the page renders after the router tried to scroll, so do it here too.
+onMounted(() => {
+  if (route.hash) nextTick(() => document.querySelector(route.hash)?.scrollIntoView({ block: 'start' }));
+});
+
+/** One confirm dialog for destructive actions (styled like "Delete this payday?"). */
+interface ConfirmDelete {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  run: () => Promise<void>;
+  archive?: () => Promise<void>;
+}
+const confirmDel = ref<ConfirmDelete | null>(null);
+async function runConfirm(action: 'run' | 'archive') {
+  const c = confirmDel.value!;
+  confirmDel.value = null;
+  await (action === 'archive' ? c.archive?.() : c.run());
+}
 
 async function refreshAll() {
   await ref$.load();
@@ -23,6 +45,7 @@ const dirty = computed(() =>
     (k) => s[k] !== ref$.settings?.[k],
   ),
 );
+const paydayDayValid = computed(() => Number.isInteger(s.payday_day) && s.payday_day >= 1 && s.payday_day <= 31);
 const savingSettings = ref(false);
 async function saveSettings() {
   savingSettings.value = true;
@@ -30,6 +53,7 @@ async function saveSettings() {
     await api.put<Settings>('/settings', s);
     await refreshAll();
     Object.assign(s, ref$.settings);
+    localStorage.setItem('sf:ob:settings', '1'); // getting-started step 1
     ui.toast('Settings saved');
   } catch (e) {
     ui.fail(e);
@@ -39,7 +63,24 @@ async function saveSettings() {
 }
 
 // ------------------------------------------------------------ currencies
-const rates = reactive<Record<string, string>>(Object.fromEntries(ref$.currencies.map((c) => [c.code, String(c.per_base)])));
+const rates = reactive<Record<string, string>>({});
+// Re-sync the rate inputs when currencies reload, so a stale value from an old base can never be
+// submitted. Only inputs whose server rate changed (or all, after a base change) are overwritten;
+// unsaved typing in other rows survives unrelated reloads.
+let syncedRates: Record<string, number> = {};
+let syncedBase = '';
+watch(
+  () => [ref$.currencies, ref$.base] as const,
+  ([cs, base]) => {
+    const baseChanged = base !== syncedBase;
+    for (const k of Object.keys(rates)) if (!cs.some((c) => c.code === k)) delete rates[k];
+    for (const c of cs)
+      if (baseChanged || !(c.code in rates) || syncedRates[c.code] !== c.per_base) rates[c.code] = String(c.per_base);
+    syncedRates = Object.fromEntries(cs.map((c) => [c.code, c.per_base]));
+    syncedBase = base;
+  },
+  { immediate: true },
+);
 const newCur = ref<Currency | null>(null);
 async function saveRate(c: Currency) {
   try {
@@ -53,12 +94,21 @@ async function saveRate(c: Currency) {
 async function addCurrency() {
   try {
     await api.post('/currencies', newCur.value);
-    rates[newCur.value!.code.toUpperCase()] = String(newCur.value!.per_base);
+    const code = newCur.value!.code.toUpperCase();
     newCur.value = null;
     await refreshAll();
+    ui.toast(`${code} added`);
   } catch (e) {
     ui.fail(e);
   }
+}
+function askDeleteCurrency(c: Currency) {
+  confirmDel.value = {
+    title: `Remove ${c.code}?`,
+    body: `${c.name} will be removed from the app. This only works if no wallet or rule uses it, and it can't be undone.`,
+    confirmLabel: `Remove ${c.code}`,
+    run: () => deleteCurrency(c),
+  };
 }
 async function deleteCurrency(c: Currency) {
   try {
@@ -109,12 +159,21 @@ async function toggleArchived(a: Account) {
     ui.fail(e);
   }
 }
-async function deleteAccount() {
+function askDeleteAccount() {
   const f = acctForm.value!;
-  if (!confirm(`Delete "${f.name}" permanently? Wallets with history can only be archived.`)) return;
+  const a = ref$.account(f.id);
+  acctForm.value = null;
+  confirmDel.value = {
+    title: `Delete "${f.name}"?`,
+    body: `This removes the wallet permanently and can't be undone. Wallets with transactions or rules can't be deleted — archive them instead to hide them while keeping their history.`,
+    confirmLabel: 'Delete wallet',
+    run: () => deleteAccount(f),
+    archive: a && !a.archived ? () => toggleArchived(a) : undefined,
+  };
+}
+async function deleteAccount(f: AccountForm) {
   try {
     await api.del(`/accounts/${f.id}`);
-    acctForm.value = null;
     await refreshAll();
     ui.toast('Wallet deleted');
   } catch (e) {
@@ -131,15 +190,24 @@ async function saveCategory() {
     else await api.post('/categories', f);
     catForm.value = null;
     await refreshAll();
+    ui.toast('Category saved');
   } catch (e) {
     ui.fail(e);
   }
 }
-async function deleteCategory() {
+function askDeleteCategory() {
   const f = catForm.value!;
+  catForm.value = null;
+  confirmDel.value = {
+    title: `Delete "${f.name}"?`,
+    body: `Its past transactions will become Uncategorised. This can't be undone.`,
+    confirmLabel: 'Delete category',
+    run: () => deleteCategory(f),
+  };
+}
+async function deleteCategory(f: Partial<Category>) {
   try {
     await api.del(`/categories/${f.id}`);
-    catForm.value = null;
     await refreshAll();
     ui.toast(`"${f.name}" deleted — its transactions are now uncategorised`);
   } catch (e) {
@@ -231,18 +299,18 @@ const PRETTY: Record<string, string> = {
   <div class="space-y-5">
     <div>
       <h1 class="text-[22px] font-bold tracking-tight">Settings</h1>
-      <p class="mt-0.5 text-[13px] text-muted">Everything is stored locally in <code class="num text-xs">data/finance.db</code> on your server.</p>
+      <p class="mt-0.5 text-[13px] text-muted">Your wallets, categories, payday date and exchange rate.</p>
     </div>
 
     <!-- ============================== currency -->
     <section class="card grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <div>
         <h2 class="section-title">Currency &amp; exchange rate</h2>
-        <p class="hint">Totals, budgets and the flow chart are shown in the reporting currency. The rate converts between wallets.</p>
+        <p class="hint">Totals, budgets and the flow chart are shown in your main currency. The rate converts between wallets.</p>
       </div>
       <div class="space-y-4">
         <div class="max-w-xs">
-          <label class="label" for="s-base">Reporting currency</label>
+          <label class="label" for="s-base">Main currency (for totals)</label>
           <select id="s-base" v-model="s.base_currency" class="input max-sm:h-11">
             <option v-for="c in ref$.currencies" :key="c.code" :value="c.code">{{ c.code }} — {{ c.name }}</option>
           </select>
@@ -253,13 +321,13 @@ const PRETTY: Record<string, string> = {
               <p class="text-[13px] font-semibold">{{ c.code }} <span class="font-normal text-muted">{{ c.symbol }}</span></p>
               <p class="truncate text-xs text-muted">{{ c.name }}</p>
             </div>
-            <p v-if="c.code === ref$.base" class="pill">Reporting currency</p>
+            <p v-if="c.code === ref$.base" class="pill">Main currency</p>
             <form v-else class="flex min-w-0 flex-1 items-center gap-2" @submit.prevent="saveRate(c)">
               <span class="num shrink-0 text-xs text-muted">1 {{ ref$.base }} =</span>
               <input v-model="rates[c.code]" class="input num max-w-36 min-w-24 flex-1 max-sm:h-11" type="number" inputmode="decimal" min="0" step="any" :aria-label="`${c.code} per ${ref$.base}`" />
               <span class="num shrink-0 text-xs text-muted">{{ c.code }}</span>
               <button class="btn-secondary h-8 shrink-0 max-sm:h-11" type="submit" :disabled="Number(rates[c.code]) === c.per_base || !(Number(rates[c.code]) > 0)">Update</button>
-              <button class="btn-icon ml-auto shrink-0 hover:!text-bad-ink" type="button" :aria-label="`Remove ${c.code}`" @click="deleteCurrency(c)"><AppIcon name="trash" :size="15" /></button>
+              <button class="btn-icon ml-auto shrink-0 hover:!text-bad-ink" type="button" :aria-label="`Remove ${c.code}`" @click="askDeleteCurrency(c)"><AppIcon name="trash" :size="15" /></button>
             </form>
           </div>
         </div>
@@ -268,13 +336,16 @@ const PRETTY: Record<string, string> = {
     </section>
 
     <!-- ============================== wallets -->
-    <section class="card grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
+    <section id="wallets" class="card scroll-mt-20 grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <div>
         <h2 class="section-title">Wallets &amp; accounts</h2>
         <p class="hint">Bank accounts, cash and savings pots. Archive a wallet to hide it from pickers while keeping its history.</p>
         <button class="btn-secondary mt-3" @click="editAccount()"><AppIcon name="plus" />Add wallet</button>
       </div>
-      <ul class="divide-y divide-line rounded-xl border border-line">
+      <p v-if="!ref$.accounts.length" class="rounded-xl border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-muted">
+        No wallets yet — add the bank account your salary goes into first.
+      </p>
+      <ul v-else class="divide-y divide-line rounded-xl border border-line">
         <li v-for="a in ref$.accounts" :key="a.id" class="flex items-center gap-3 px-3.5 py-2.5" :class="a.archived ? 'bg-canvas/60' : ''">
           <span class="dot !h-2.5 !w-2.5" :style="{ background: a.color ?? '#94a3b8' }" />
           <button class="min-w-0 flex-1 text-left" @click="editAccount(a)">
@@ -282,25 +353,28 @@ const PRETTY: Record<string, string> = {
             <span class="block text-xs text-muted capitalize">{{ a.kind }} · <span class="num">{{ a.currency }}</span></span>
           </button>
           <span class="num hidden shrink-0 text-[13px] sm:block" :class="a.archived ? 'text-muted' : ''">{{ ref$.money(a.balance, a.currency) }}</span>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="!a.archived"
-            :aria-label="`${a.name} active`"
-            :title="a.archived ? 'Archived — click to reactivate' : 'Active — click to archive'"
-            class="relative h-5 w-9 shrink-0 rounded-full transition-colors"
-            :class="!a.archived ? 'bg-good' : 'bg-ink/15'"
-            @click="toggleArchived(a)"
-          >
-            <span class="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform" :class="!a.archived ? 'translate-x-4' : ''" />
-          </button>
+          <label class="flex min-h-11 min-w-11 shrink-0 items-center justify-center">
+            <span class="sr-only">Active</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="!a.archived"
+              :aria-label="`${a.name} active`"
+              :title="a.archived ? 'Archived — click to reactivate' : 'Active — click to archive'"
+              class="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+              :class="!a.archived ? 'bg-good' : 'bg-ink/15'"
+              @click="toggleArchived(a)"
+            >
+              <span class="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform" :class="!a.archived ? 'translate-x-4' : ''" />
+            </button>
+          </label>
           <button class="btn-icon shrink-0" :aria-label="`Edit ${a.name}`" @click="editAccount(a)"><AppIcon name="edit" :size="15" /></button>
         </li>
       </ul>
     </section>
 
     <!-- ============================== pay cycle -->
-    <section class="card grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
+    <section id="pay-cycle" class="card scroll-mt-20 grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <div>
         <h2 class="section-title">Pay cycle defaults</h2>
         <p class="hint">A cycle runs from one payday to the day before the next. These values pre-fill the payday screen.</p>
@@ -309,7 +383,8 @@ const PRETTY: Record<string, string> = {
         <div>
           <label class="label" for="s-day">Payday (day of month)</label>
           <input id="s-day" v-model.number="s.payday_day" class="input num max-sm:h-11" type="number" inputmode="numeric" min="1" max="31" required />
-          <p class="hint">Short months use their last day.</p>
+          <p v-if="!paydayDayValid" class="mt-1 text-xs font-semibold text-bad-ink">Enter a day from 1 to 31.</p>
+          <p v-else class="hint">Short months use their last day.</p>
         </div>
         <div>
           <label class="label" for="s-adj">When payday falls on a weekend</label>
@@ -347,7 +422,7 @@ const PRETTY: Record<string, string> = {
             <button
               v-for="c in ref$.categories.filter((x) => x.kind === kind)"
               :key="c.id"
-              class="inline-flex h-8 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink-2 hover:border-ink/40 max-sm:h-10"
+              class="inline-flex h-8 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink-2 hover:border-ink/40 max-sm:h-11"
               @click="catForm = { ...c }"
             >
               <span class="dot" :style="{ background: c.color ?? '#94a3b8' }" />{{ c.name }}
@@ -361,7 +436,7 @@ const PRETTY: Record<string, string> = {
     <section class="card grid grid-cols-1 gap-x-8 gap-y-4 p-5 sm:p-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <div>
         <h2 class="section-title">Backup &amp; restore</h2>
-        <p class="hint">Downloads are consistent snapshots, safe while the app is running.</p>
+        <p class="hint">Everything is stored locally in <code class="num text-xs">data/finance.db</code> on your server. Downloads are consistent snapshots, safe while the app is running.</p>
       </div>
       <div class="space-y-4">
         <div class="flex items-center gap-3 rounded-xl px-3.5 py-3" :class="backupStale ? 'bg-warn/10' : 'bg-good/10'">
@@ -403,7 +478,7 @@ const PRETTY: Record<string, string> = {
         <div class="flex items-center gap-3 rounded-2xl bg-ink py-2 pr-2 pl-4 text-[13px] font-semibold text-white shadow-pop">
           Unsaved changes
           <button class="btn h-9 text-white/70 hover:text-white" @click="Object.assign(s, ref$.settings)">Discard</button>
-          <button class="btn-accent" :disabled="savingSettings" @click="saveSettings">{{ savingSettings ? 'Saving…' : 'Save' }}</button>
+          <button class="btn-accent" :disabled="savingSettings || !paydayDayValid" @click="saveSettings">{{ savingSettings ? 'Saving…' : 'Save' }}</button>
         </div>
       </div>
     </Transition>
@@ -458,11 +533,11 @@ const PRETTY: Record<string, string> = {
         <div class="col-span-2">
           <span class="label">Colour</span>
           <div class="flex flex-wrap gap-2">
-            <button v-for="c in PALETTE" :key="c" type="button" class="h-8 w-8 rounded-full ring-offset-2 transition" :class="acctForm.color === c ? 'ring-2 ring-ink' : 'hover:scale-110'" :style="{ background: c }" :aria-label="`Colour ${c}`" @click="acctForm.color = c" />
+            <button v-for="c in PALETTE" :key="c" type="button" class="h-8 w-8 rounded-full ring-offset-2 transition max-sm:h-11 max-sm:w-11" :class="acctForm.color === c ? 'ring-2 ring-ink' : 'hover:scale-110'" :style="{ background: c }" :aria-label="`Colour ${c}`" @click="acctForm.color = c" />
           </div>
         </div>
         <div class="col-span-2 flex justify-between border-t border-line pt-4">
-          <button v-if="acctForm.id" type="button" class="btn-danger -ml-2" @click="deleteAccount"><AppIcon name="trash" />Delete</button>
+          <button v-if="acctForm.id" type="button" class="btn-danger -ml-2" @click="askDeleteAccount"><AppIcon name="trash" />Delete</button>
           <span v-else />
           <button type="submit" class="btn-primary">Save wallet</button>
         </div>
@@ -482,15 +557,25 @@ const PRETTY: Record<string, string> = {
         <div>
           <span class="label">Colour</span>
           <div class="flex flex-wrap gap-2">
-            <button v-for="c in PALETTE" :key="c" type="button" class="h-8 w-8 rounded-full ring-offset-2 transition" :class="catForm.color === c ? 'ring-2 ring-ink' : 'hover:scale-110'" :style="{ background: c }" :aria-label="`Colour ${c}`" @click="catForm.color = c" />
+            <button v-for="c in PALETTE" :key="c" type="button" class="h-8 w-8 rounded-full ring-offset-2 transition max-sm:h-11 max-sm:w-11" :class="catForm.color === c ? 'ring-2 ring-ink' : 'hover:scale-110'" :style="{ background: c }" :aria-label="`Colour ${c}`" @click="catForm.color = c" />
           </div>
         </div>
         <div class="flex justify-between border-t border-line pt-4">
-          <button v-if="catForm.id" type="button" class="btn-danger -ml-2" @click="deleteCategory"><AppIcon name="trash" />Delete</button>
+          <button v-if="catForm.id" type="button" class="btn-danger -ml-2" @click="askDeleteCategory"><AppIcon name="trash" />Delete</button>
           <span v-else />
           <button type="submit" class="btn-primary">Save category</button>
         </div>
       </form>
+    </BaseModal>
+
+    <!-- confirm delete (category / currency / wallet) -->
+    <BaseModal v-if="confirmDel" :title="confirmDel.title" @close="confirmDel = null">
+      <p class="text-[13px] text-ink-2">{{ confirmDel.body }}</p>
+      <div class="mt-5 flex flex-wrap justify-end gap-2">
+        <button class="btn-ghost max-sm:h-11" @click="confirmDel = null">Cancel</button>
+        <button v-if="confirmDel.archive" class="btn-secondary max-sm:h-11" @click="runConfirm('archive')">Archive instead</button>
+        <button class="btn max-sm:h-11 bg-bad text-white hover:bg-bad-ink" @click="runConfirm('run')">{{ confirmDel.confirmLabel }}</button>
+      </div>
     </BaseModal>
 
     <!-- add currency -->
@@ -509,11 +594,11 @@ const PRETTY: Record<string, string> = {
           <input id="n-name" v-model="newCur.name" class="input" required maxlength="60" placeholder="Thai Baht" />
         </div>
         <div>
-          <label class="label" for="n-dec">Decimals</label>
+          <label class="label" for="n-dec">Decimal places (riel = 0, dollar = 2)</label>
           <input id="n-dec" v-model.number="newCur.decimals" class="input num" type="number" inputmode="numeric" min="0" max="4" />
         </div>
         <div>
-          <label class="label" for="n-rate">Units per 1 {{ ref$.base }}</label>
+          <label class="label" for="n-rate">How many per 1 {{ ref$.base }} (e.g. 4100 for riel)</label>
           <input id="n-rate" v-model.number="newCur.per_base" class="input num" type="number" inputmode="decimal" min="0" step="any" required />
         </div>
         <div class="col-span-2 flex justify-end border-t border-line pt-4"><button type="submit" class="btn-primary">Add currency</button></div>

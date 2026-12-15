@@ -20,7 +20,14 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
-$port = if ($env:APP_PORT) { $env:APP_PORT } else { 8080 }
+# APP_PORT from the environment, else from the repo's .env (as docker compose reads it), else 8080.
+$port = $env:APP_PORT
+$envFile = Join-Path $root '.env'
+if (-not $port -and (Test-Path $envFile)) {
+  $m = Select-String -Path $envFile -Pattern '^\s*APP_PORT\s*=\s*["'']?(\d+)' | Select-Object -Last 1
+  if ($m) { $port = $m.Matches[0].Groups[1].Value }
+}
+if (-not $port) { $port = 8080 }
 
 $logDir = Join-Path $env:LOCALAPPDATA 'SalaryFlow'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null

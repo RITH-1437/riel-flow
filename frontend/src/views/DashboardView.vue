@@ -5,6 +5,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import BudgetBars from '@/components/BudgetBars.vue';
 import DashboardSkeleton from '@/components/DashboardSkeleton.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import GettingStarted from '@/components/GettingStarted.vue';
 import PaydayCountdown from '@/components/PaydayCountdown.vue';
 import SankeyChart from '@/components/SankeyChart.vue';
 import TxList from '@/components/TxList.vue';
@@ -18,12 +19,16 @@ const ref$ = useReferenceStore();
 const ui = useUiStore();
 const router = useRouter();
 const data = ref<Dashboard | null>(null);
+const loadError = ref(false);
 
 async function load() {
   try {
     data.value = await api.get<Dashboard>('/dashboard');
+    loadError.value = false;
   } catch (e) {
-    ui.fail(e);
+    // First load failed: show a retry card instead of an endless skeleton. Later refreshes keep the old data.
+    if (data.value) ui.fail(e);
+    else loadError.value = true;
   }
 }
 watch(() => ui.dataVersion, load, { immediate: true });
@@ -63,12 +68,15 @@ function topUp(accountId: number) {
   <div v-if="data" class="space-y-5">
     <div class="flex flex-wrap items-end justify-between gap-2">
       <div>
-        <h1 class="text-[22px] font-bold tracking-tight">Overview</h1>
-        <p v-if="cycle" class="num mt-0.5 text-[13px] text-muted">
+        <h1 class="text-[22px] font-bold tracking-tight">Home</h1>
+        <p class="mt-0.5 text-[13px] text-muted">Your money right now and how this pay cycle is going.</p>
+        <p v-if="cycle" class="num mt-0.5 text-xs text-muted">
           Cycle {{ shortDate(cycle.cycle.start_date) }} – {{ shortDate(cycle.cycle.end_date) }}
         </p>
       </div>
     </div>
+
+    <GettingStarted />
 
     <!-- hero + balances -->
     <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
@@ -108,7 +116,7 @@ function topUp(accountId: number) {
               <span class="truncate">{{ a.name }}</span>
             </p>
             <p class="num mt-2 truncate text-[15px] font-semibold min-[400px]:text-[17px]" :class="a.balance < 0 ? 'text-bad-ink' : ''">{{ ref$.money(a.balance, a.currency) }}</p>
-            <p v-if="otherOf(a.currency)" class="num truncate text-[11px] text-muted">≈ {{ ref$.money(ref$.convert(a.balance, a.currency, otherOf(a.currency)!), otherOf(a.currency)!) }}</p>
+            <p v-if="otherOf(a.currency)" class="num truncate text-[11px] text-muted max-sm:text-xs">≈ {{ ref$.money(ref$.convert(a.balance, a.currency, otherOf(a.currency)!), otherOf(a.currency)!) }}</p>
             <button
               v-if="isLow(a)"
               class="relative z-[1] mt-2 inline-flex h-9 items-center gap-1 self-start rounded-md bg-ink px-2.5 text-xs font-semibold text-white hover:bg-ink-2 sm:h-7 sm:px-2 sm:text-[11px]"
@@ -127,17 +135,20 @@ function topUp(accountId: number) {
         <section class="card lg:col-span-8">
           <div class="card-pad pb-0">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 class="section-title">This cycle's flow</h2>
-              <p class="text-xs text-muted"><span class="hidden sm:inline">Hover a ribbon for detail · </span>in <span class="num">{{ base }}</span></p>
+              <h2 class="section-title">Where your salary went</h2>
+              <p class="text-xs text-muted">Tap a band for amounts · in <span class="num">{{ base }}</span></p>
             </div>
+            <p class="mt-0.5 text-xs text-muted">From your salary (left) into wallets (middle) and spending (right).</p>
           </div>
           <div class="pt-2 sm:px-4">
             <!-- phones: keep the chart readable and let it scroll sideways -->
             <div v-if="cycle.sankey.links.length" class="overflow-x-auto overscroll-x-contain px-2 [scrollbar-width:thin] sm:px-0">
               <SankeyChart class="min-w-[600px] sm:min-w-0" :data="cycle.sankey" :format="fmtBase" />
             </div>
-            <p v-if="cycle.sankey.links.length" class="px-4 pt-1 text-[11px] text-faint sm:hidden">Swipe the chart sideways to see where it all went →</p>
-            <EmptyState v-else icon="split" title="No money has moved yet" body="Flows appear after your payday split and first expenses." />
+            <p v-if="cycle.sankey.links.length" class="px-4 pt-1 text-xs text-muted sm:hidden">Swipe the chart sideways to see where it all went →</p>
+            <EmptyState v-else icon="split" title="No money has moved yet" body="After your first payday, this shows how your salary moves into each wallet and what you spend it on.">
+              <RouterLink :to="{ name: 'rules', query: { payday: '1' } }" class="btn-primary">Record payday</RouterLink>
+            </EmptyState>
           </div>
           <dl class="grid grid-cols-2 border-t border-line sm:grid-cols-4">
             <div class="border-line px-4 py-3.5 sm:border-r sm:px-5">
@@ -149,26 +160,29 @@ function topUp(accountId: number) {
               <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.expense_base) }}</dd>
             </div>
             <div class="border-t border-line px-4 py-3.5 sm:border-t-0 sm:border-r sm:px-5">
-              <dt class="eyebrow">Net</dt>
+              <dt class="eyebrow">Left over</dt>
               <dd class="num mt-1 text-[15px] font-semibold" :class="cycle.totals.net_base < 0 ? 'text-bad-ink' : 'text-good-ink'">
                 {{ ref$.money(cycle.totals.net_base, base, { sign: true }) }}
               </dd>
             </div>
             <div class="border-t border-l border-line px-4 py-3.5 sm:border-t-0 sm:border-l-0 sm:px-5">
-              <dt class="eyebrow">Left to spend</dt>
+              <dt class="eyebrow">Still to spend</dt>
               <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.spendable_remaining_base) }}</dd>
             </div>
           </dl>
         </section>
 
         <section class="card card-pad lg:col-span-4">
-          <div class="mb-4 flex items-baseline justify-between gap-2">
-            <h2 class="section-title">Budgets</h2>
-            <p class="flex items-center gap-1.5 text-[11px] text-muted"><span class="inline-block h-3 w-[2px] rounded bg-ink/60" />even pace</p>
+          <div class="mb-4">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <h2 class="section-title">Wallet budgets</h2>
+              <p class="flex items-center gap-1.5 text-[11px] text-muted max-sm:text-xs"><span class="inline-block h-3 w-[2px] rounded bg-ink/60" />Where you should be today</p>
+            </div>
+            <p class="mt-0.5 text-xs text-muted">Money each wallet got this payday vs. what you've spent from it.</p>
           </div>
           <BudgetBars v-if="cycle.budgets.length" :budgets="cycle.budgets" :pace="pace" @top-up="topUp" />
-          <EmptyState v-else compact icon="split" title="No allocations this cycle" body="Add allocation rules to split your salary into buckets.">
-            <RouterLink to="/rules" class="btn-secondary">Set up rules</RouterLink>
+          <EmptyState v-else compact icon="split" title="No allocations this cycle" body="Add rules on the Payday page to split your salary into wallets.">
+            <RouterLink to="/rules" class="btn-secondary">Review split</RouterLink>
           </EmptyState>
         </section>
       </div>
@@ -193,7 +207,9 @@ function topUp(accountId: number) {
               </RouterLink>
             </li>
           </ul>
-          <EmptyState v-else compact icon="sparkle" title="Nothing spent yet" body="Your categories fill in as you log expenses." />
+          <EmptyState v-else compact icon="sparkle" title="Nothing spent yet" body="Your categories fill in as you log expenses.">
+            <button class="btn-secondary" @click="ui.openQuickAdd(null, { kind: 'expense' })"><AppIcon name="plus" />Log an expense</button>
+          </EmptyState>
         </section>
 
         <section class="card card-pad lg:col-span-8">
@@ -210,14 +226,21 @@ function topUp(accountId: number) {
     </template>
 
     <section v-else class="card card-pad">
-      <EmptyState icon="calendar" title="No pay cycle yet" body="Record your first payday. Salary Flow logs it and splits it across your wallets using your allocation rules.">
+      <EmptyState icon="calendar" title="No pay cycle yet" body="Record your first payday. Salary Flow logs it and splits it across your wallets the way you choose on the Payday page.">
         <RouterLink :to="{ name: 'rules', query: { payday: '1' } }" class="btn-primary">Record payday</RouterLink>
-        <RouterLink to="/rules" class="btn-secondary">Review rules first</RouterLink>
+        <RouterLink to="/rules" class="btn-secondary">Review split first</RouterLink>
       </EmptyState>
       <div v-if="data.recent.length" class="mt-2 border-t border-line pt-2">
         <TxList :items="data.recent" actions />
       </div>
     </section>
+  </div>
+  <div v-else-if="loadError" class="card card-pad mx-auto mt-6 max-w-lg text-sm">
+    <div class="flex items-start gap-3">
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bad/10 text-bad-ink"><AppIcon name="alert" /></span>
+      <p class="min-w-0 text-[15px] font-bold">Couldn't load your dashboard. Check your connection or Tailscale, then try again.</p>
+    </div>
+    <button class="btn-primary mt-4" @click="load">Try again</button>
   </div>
   <DashboardSkeleton v-else />
 </template>

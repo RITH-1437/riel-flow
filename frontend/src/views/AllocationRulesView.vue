@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import AppIcon from '@/components/AppIcon.vue';
 import BaseModal from '@/components/BaseModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -14,6 +14,7 @@ import type { CycleListItem, Rule, SplitPlan } from '@/types';
 const ref$ = useReferenceStore();
 const ui = useUiStore();
 const route = useRoute();
+const router = useRouter();
 
 // ------------------------------------------------------------ simulator
 const pay = reactive({
@@ -24,8 +25,22 @@ const pay = reactive({
 });
 const plan = ref<SplitPlan | null>(null);
 const previewing = ref(false);
-const confirming = ref(route.query.payday === '1');
+const confirming = ref(false);
 const running = ref(false);
+// "Record payday" links (?payday=1) open the confirm step — also when this page is already open.
+// The flag is then dropped from the URL so a refresh can't reopen it and record a duplicate payday.
+watch(
+  () => route.query.payday,
+  (v) => {
+    if (v !== '1') return;
+    confirming.value = true;
+    const { payday: _, ...rest } = route.query;
+    router.replace({ query: rest });
+  },
+  { immediate: true },
+);
+// Getting-started checklist: visiting this page counts as reviewing the split.
+localStorage.setItem('sf:ob:rules', '1');
 
 async function preview() {
   if (!(Number(pay.amount) > 0) || !pay.account_id) return (plan.value = null);
@@ -90,8 +105,23 @@ interface RuleForm {
   active: boolean;
 }
 const form = ref<RuleForm | null>(null);
+/** Inline validation shows once Save was tapped. */
+const ruleTried = ref(false);
+const ruleErrors = computed(() => {
+  const f = form.value;
+  if (!f) return { name: null, value: null };
+  const v = Number(f.value);
+  return {
+    name: f.name.trim() ? null : 'Give this rule a name, e.g. Rent',
+    value:
+      f.method === 'percent'
+        ? f.value === '' || !(v >= 0 && v <= 100) ? 'Percent must be between 0 and 100' : null
+        : f.value === '' || !(v >= 0) ? 'Enter an amount of 0 or more' : null,
+  };
+});
 
 function editRule(r?: Rule) {
+  ruleTried.value = false;
   form.value = r
     ? { id: r.id, name: r.name, method: r.method, value: String(r.value), currency: r.currency ?? r.account_currency, target_account_id: r.target_account_id, active: !!r.active }
     : { name: '', method: 'percent', value: '', currency: ref$.base, target_account_id: ref$.activeAccounts[0]?.id ?? null, active: true };
@@ -100,6 +130,8 @@ async function reloadRules() {
   ref$.rules = await api.get<Rule[]>('/rules');
 }
 async function saveRule() {
+  ruleTried.value = true;
+  if (ruleErrors.value.name || ruleErrors.value.value) return;
   const f = form.value!;
   const body = { name: f.name, method: f.method, value: Number(f.value), currency: f.method === 'fixed' ? f.currency : null, target_account_id: f.target_account_id, active: f.active };
   try {
@@ -182,19 +214,30 @@ function cycleRate(c: CycleListItem) {
     <div class="flex flex-wrap items-end justify-between gap-3">
       <div>
         <h1 class="text-[22px] font-bold tracking-tight">Payday</h1>
-        <p class="mt-0.5 text-[13px] text-muted">Test your split with any salary, then record it when the money lands.</p>
+        <p class="mt-0.5 text-[13px] text-muted">Decide how each salary is split into your wallets, then record it when it arrives.</p>
       </div>
     </div>
+
+    <!-- first-time explainer -->
+    <section v-if="cyclesLoaded && !ref$.cycles.length" class="card card-pad">
+      <p class="section-title">How payday works</p>
+      <ol class="mt-2 grid gap-2 text-[13px] text-ink-2 sm:grid-cols-3">
+        <li class="flex items-start gap-2"><span class="num flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-xs font-bold text-white">1</span>Enter your salary</li>
+        <li class="flex items-start gap-2"><span class="num flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-xs font-bold text-white">2</span>Check the split below</li>
+        <li class="flex items-start gap-2"><span class="num flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-xs font-bold text-white">3</span>Tap Record payday when the money arrives</li>
+      </ol>
+    </section>
 
     <!-- simulator -->
     <section class="card">
       <div class="card-pad grid grid-cols-1 gap-4 border-b border-line md:grid-cols-[minmax(0,1fr)_minmax(0,14rem)_auto] md:items-end">
         <div>
-          <label class="label" for="sim-amount">Salary to simulate</label>
+          <label class="label" for="sim-amount">Try a salary amount</label>
           <div class="flex items-center rounded-xl border border-line-strong px-3.5 focus-within:border-ink focus-within:ring-3 focus-within:ring-ink/8">
             <input id="sim-amount" v-model="pay.amount" class="num h-12 w-full min-w-0 bg-transparent text-[22px] font-semibold outline-none" type="number" inputmode="decimal" min="0" step="any" placeholder="0" />
             <span class="num shrink-0 rounded-md bg-canvas px-2 py-1 text-xs font-semibold text-ink-2">{{ incomeAccount?.currency }}</span>
           </div>
+          <p class="hint">Just a preview — nothing is saved until you tap Record payday.</p>
         </div>
         <div>
           <label class="label" for="sim-acct">Paid into</label>
@@ -202,7 +245,7 @@ function cycleRate(c: CycleListItem) {
             <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
         </div>
-        <button class="btn-accent h-12 px-5" :disabled="!plan" @click="confirming = true"><AppIcon name="check" />Record payday…</button>
+        <button class="btn-accent h-12 px-5" :disabled="!plan" @click="confirming = true"><AppIcon name="check" />Record payday (salary arrived)</button>
       </div>
 
       <!-- allocation meter -->
@@ -219,7 +262,9 @@ function cycleRate(c: CycleListItem) {
             </template>
             <template v-else><span class="text-muted">Enter a salary to preview the split</span></template>
           </p>
-          <p class="num text-xs" :class="percentTotal > 100 ? 'font-semibold text-bad-ink' : 'text-muted'">Percent rules total {{ percentTotal }}%</p>
+          <p class="num text-xs" :class="percentTotal > 100 ? 'font-semibold text-bad-ink' : 'text-muted'">
+            % rules add up to {{ percentTotal }}%<span v-if="percentTotal > 100" class="font-sans"> · Over 100% — lower some % rules.</span>
+          </p>
         </div>
         <div class="mt-3 flex h-3 gap-[2px] overflow-hidden rounded-full bg-ink/[0.06]" role="img" :aria-label="`${Math.round(allocatedPct * 100)}% of salary allocated`">
           <div v-for="s in segments" :key="s.key" class="h-full first:rounded-l-full transition-[width] duration-300" :style="{ width: `${s.width}%`, background: s.color }" :title="`${s.name} · ${s.width.toFixed(1)}%`" />
@@ -232,20 +277,20 @@ function cycleRate(c: CycleListItem) {
       <!-- rules with live amounts -->
       <div class="flex items-start justify-between gap-3 px-4 pt-4 sm:items-center sm:px-5">
         <div class="min-w-0">
-          <h2 class="section-title">Allocation rules</h2>
-          <p class="mt-0.5 text-xs text-muted">Run top to bottom. % takes a share of gross salary; fixed takes a set amount. Each is capped at what's left.</p>
+          <h2 class="section-title">How your salary is split</h2>
+          <p class="mt-0.5 text-xs text-muted">Applied top to bottom. A % rule takes a share of your salary; a fixed rule takes a set amount. If money runs out, later rules get less.</p>
         </div>
         <button class="btn-secondary shrink-0" @click="editRule()"><AppIcon name="plus" />Rule</button>
       </div>
       <ul v-if="ref$.rules.length" class="mt-2 divide-y divide-line px-2 pb-2 sm:px-3">
         <li v-for="(r, i) in ref$.rules" :key="r.id" class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-lg px-1 py-2 sm:gap-x-4 sm:px-2" :class="r.active ? '' : 'opacity-50'">
-          <div class="flex flex-col text-faint">
-            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-6" :disabled="i === 0" aria-label="Move up" @click="move(i, -1)"><AppIcon name="up" :size="12" /></button>
-            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-6" :disabled="i === ref$.rules.length - 1" aria-label="Move down" @click="move(i, 1)"><AppIcon name="down" :size="12" /></button>
+          <div class="flex flex-col text-muted">
+            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-11 max-sm:w-11" :disabled="i === 0" :aria-label="`Move ${r.name} up`" @click="move(i, -1)"><AppIcon name="up" :size="12" /></button>
+            <button class="btn-icon h-5 w-6 disabled:opacity-25 max-sm:h-11 max-sm:w-11" :disabled="i === ref$.rules.length - 1" :aria-label="`Move ${r.name} down`" @click="move(i, 1)"><AppIcon name="down" :size="12" /></button>
           </div>
           <button class="min-w-0 text-left" @click="editRule(r)">
             <span class="flex items-center gap-2 text-[13px] font-semibold">
-              <span class="num w-5 shrink-0 text-xs text-faint">{{ i + 1 }}</span>
+              <span class="num w-5 shrink-0 text-xs text-muted">{{ i + 1 }}</span>
               <span class="truncate">{{ r.name }}</span>
             </span>
             <span class="mt-0.5 flex min-w-0 items-center gap-1.5 pl-7 text-xs text-muted">
@@ -261,12 +306,12 @@ function cycleRate(c: CycleListItem) {
             <template v-else-if="previewing && !plan"><SkeletonBlock class="ml-auto h-3.5 w-14" /></template>
             <template v-else-if="lineFor(r)">
               <span class="font-semibold">{{ ref$.money(lineFor(r)!.amount, plan!.currency) }}</span>
-              <span v-if="lineFor(r)!.account_currency !== plan!.currency" class="block text-[11px] text-muted">= {{ ref$.money(lineFor(r)!.to_amount, lineFor(r)!.account_currency) }}</span>
-              <span v-else-if="secondaryOf(plan!.currency)" class="block text-[11px] text-faint">≈ {{ ref$.money(ref$.convert(lineFor(r)!.amount, plan!.currency, secondaryOf(plan!.currency)!), secondaryOf(plan!.currency)!) }}</span>
+              <span v-if="lineFor(r)!.account_currency !== plan!.currency" class="block text-[11px] text-muted max-sm:text-xs">= {{ ref$.money(lineFor(r)!.to_amount, lineFor(r)!.account_currency) }}</span>
+              <span v-else-if="secondaryOf(plan!.currency)" class="block text-[11px] text-muted max-sm:text-xs">≈ {{ ref$.money(ref$.convert(lineFor(r)!.amount, plan!.currency, secondaryOf(plan!.currency)!), secondaryOf(plan!.currency)!) }}</span>
             </template>
-            <span v-else-if="plan" class="text-xs font-semibold text-warn-ink">skipped</span>
+            <span v-else-if="plan" class="text-xs font-semibold text-warn-ink">no money left</span>
           </div>
-          <label class="flex items-center">
+          <label class="flex min-h-11 min-w-11 items-center justify-center">
             <span class="sr-only">Active</span>
             <button
               type="button"
@@ -283,7 +328,13 @@ function cycleRate(c: CycleListItem) {
           </div>
         </li>
       </ul>
-      <EmptyState v-else compact icon="split" title="No rules yet" body="Without rules your whole salary stays in the income wallet.">
+      <EmptyState
+        v-else
+        compact
+        icon="split"
+        title="No rules yet"
+        :body="`Without rules, your whole salary stays in ${incomeAccount?.name ?? 'your salary wallet'}. Add one to send money to savings, rent and so on.`"
+      >
         <button class="btn-primary" @click="editRule()"><AppIcon name="plus" />Add your first rule</button>
       </EmptyState>
     </section>
@@ -306,11 +357,11 @@ function cycleRate(c: CycleListItem) {
             </p>
             <p v-if="c.note" class="mt-0.5 truncate text-xs text-muted">{{ c.note }}</p>
             <dl class="num mt-2 grid grid-cols-3 gap-2 text-xs">
-              <div><dt class="text-faint">Salary</dt><dd class="font-semibold">{{ ref$.money(c.salary_amount, c.salary_currency) }}</dd></div>
-              <div><dt class="text-faint">Spent</dt><dd>{{ ref$.money(c.spent_base, ref$.base) }}</dd></div>
-              <div><dt class="text-faint">Saved</dt><dd class="text-good-ink">{{ ref$.money(c.saved_base, ref$.base) }}</dd></div>
+              <div><dt class="text-muted">Salary</dt><dd class="font-semibold">{{ ref$.money(c.salary_amount, c.salary_currency) }}</dd></div>
+              <div><dt class="text-muted">Spent</dt><dd>{{ ref$.money(c.spent_base, ref$.base) }}</dd></div>
+              <div><dt class="text-muted">Saved</dt><dd class="text-good-ink">{{ ref$.money(c.saved_base, ref$.base) }}</dd></div>
             </dl>
-            <p class="num mt-1.5 text-[11px] text-faint">Rate 1 {{ c.rates?.base ?? ref$.base }} = {{ cycleRate(c) }}</p>
+            <p class="num mt-1.5 text-[11px] text-muted max-sm:text-xs">Rate 1 {{ c.rates?.base ?? ref$.base }} = {{ cycleRate(c) }}</p>
           </RouterLink>
           <button class="btn-icon -mr-2 shrink-0 hover:!text-bad-ink" :aria-label="`Delete payday ${longDate(c.start_date)}`" @click="deletingCycle = c"><AppIcon name="trash" :size="16" /></button>
         </li>
@@ -336,7 +387,7 @@ function cycleRate(c: CycleListItem) {
             <tr v-for="c in ref$.cycles" :key="c.id" class="group hover:bg-hover">
               <td class="px-5 py-3">
                 <RouterLink :to="{ name: 'transactions', query: { cycle_id: c.id } }" class="num font-semibold hover:underline">
-                  {{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}<span class="text-faint">&nbsp;{{ c.start_date.slice(0, 4) }}</span>
+                  {{ shortDate(c.start_date) }} – {{ shortDate(c.end_date) }}<span class="text-muted">&nbsp;{{ c.start_date.slice(0, 4) }}</span>
                 </RouterLink>
                 <span v-if="ref$.currentCycle?.id === c.id" class="pill ml-2 h-5 border-good/30 bg-good/10 text-good-ink">current</span>
                 <p v-if="c.note" class="mt-0.5 truncate text-xs text-muted">{{ c.note }}</p>
@@ -354,11 +405,18 @@ function cycleRate(c: CycleListItem) {
           </tbody>
         </table>
       </div>
-      <EmptyState v-if="cyclesLoaded && !ref$.cycles.length" compact icon="calendar" title="No paydays recorded yet" body="Your first payday starts your first cycle." />
+      <EmptyState v-if="cyclesLoaded && !ref$.cycles.length" compact icon="calendar" title="No paydays yet" body="Your first payday starts your first cycle.">
+        <button class="btn-primary" :disabled="!plan" @click="confirming = true"><AppIcon name="check" />Record payday</button>
+      </EmptyState>
     </section>
 
     <!-- confirm payday -->
-    <BaseModal v-if="confirming" title="Record payday" subtitle="Review the split. Everything is written in one step." @close="confirming = false">
+    <BaseModal
+      v-if="confirming"
+      title="Record payday"
+      subtitle="This adds your salary as income and moves money into each wallet. You can delete it later from Pay cycle history."
+      @close="confirming = false"
+    >
       <form class="space-y-4" @submit.prevent="runPayday">
         <div class="grid grid-cols-2 gap-3">
           <div>
@@ -424,7 +482,8 @@ function cycleRate(c: CycleListItem) {
       <form class="space-y-4" @submit.prevent="saveRule">
         <div>
           <label class="label" for="r-name">Name</label>
-          <input id="r-name" v-model="form.name" class="input" required maxlength="80" placeholder="e.g. Emergency fund" />
+          <input id="r-name" v-model="form.name" class="input" required maxlength="80" placeholder="e.g. Rent, Savings, Family" />
+          <p v-if="ruleTried && ruleErrors.name" class="mt-1 text-xs font-semibold text-bad-ink">{{ ruleErrors.name }}</p>
         </div>
         <div class="segmented grid w-full grid-cols-2" role="radiogroup" aria-label="Method">
           <button v-for="m in ['percent', 'fixed'] as const" :key="m" type="button" role="radio" class="seg" :aria-checked="form.method === m" @click="form.method = m">
@@ -436,6 +495,9 @@ function cycleRate(c: CycleListItem) {
             <label class="label" for="r-value">{{ form.method === 'percent' ? 'Percent' : 'Amount' }}</label>
             <input id="r-value" v-model="form.value" class="input num" type="number" inputmode="decimal" min="0" :max="form.method === 'percent' ? 100 : undefined" step="any" required />
           </div>
+          <p class="col-span-2 -mt-1 text-xs" :class="ruleTried && ruleErrors.value ? 'font-semibold text-bad-ink' : 'text-muted'">
+            {{ ruleTried && ruleErrors.value ? ruleErrors.value : form.method === 'percent' ? 'e.g. 10 = 10% of each salary' : 'e.g. 200 every payday' }}
+          </p>
           <div v-if="form.method === 'fixed'">
             <label class="label" for="r-cur">Currency</label>
             <select id="r-cur" v-model="form.currency" class="input">
@@ -448,13 +510,13 @@ function cycleRate(c: CycleListItem) {
           <select id="r-target" v-model="form.target_account_id" class="input" required>
             <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
-          <p class="hint">Pick the salary wallet itself to earmark money without moving it.</p>
+          <p class="hint">Choosing the wallet your salary is paid into just sets money aside there — nothing is moved.</p>
         </div>
         <label class="flex items-center gap-2 text-[13px] font-semibold"><input v-model="form.active" type="checkbox" class="h-4 w-4 accent-ink" /> Active</label>
         <div class="flex justify-between border-t border-line pt-4">
           <button v-if="form.id" type="button" class="btn-danger -ml-2" @click="deleteRule(ref$.rules.find((r) => r.id === form!.id)!)"><AppIcon name="trash" />Delete</button>
           <span v-else />
-          <button type="submit" class="btn-primary">Save rule</button>
+          <button type="submit" class="btn-primary" @click="ruleTried = true">Save rule</button>
         </div>
       </form>
     </BaseModal>

@@ -25,23 +25,45 @@ const items = ref<Transaction[]>([]);
 const meta = ref<Omit<TxPage, 'items'> | null>(null);
 const loading = ref(true);
 const loadingMore = ref(false);
+const loadError = ref(false);
 const moreFilters = ref(!!(f.category_id || f.cycle_id || f.from || f.to));
 
+/** Only the newest request may write results, so a slow older response can't overwrite newer filters. */
+let reqSeq = 0;
 async function load(append = false) {
+  const id = ++reqSeq;
   const offset = append ? items.value.length : 0;
   append ? (loadingMore.value = true) : (loading.value = true);
   try {
     const page = await api.get<TxPage>(`/transactions${qs({ ...f, limit: PAGE, offset })}`);
+    if (id !== reqSeq) return;
     items.value = append ? [...items.value, ...page.items] : page.items;
     const { items: _, ...rest } = page;
     meta.value = rest;
+    loadError.value = false;
   } catch (e) {
-    ui.fail(e);
+    if (id !== reqSeq) return;
+    if (append) ui.fail(e);
+    else loadError.value = true;
   } finally {
-    loading.value = false;
-    loadingMore.value = false;
+    if (id === reqSeq) {
+      loading.value = false;
+      loadingMore.value = false;
+    }
   }
 }
+
+// Links into this page while it's already open (e.g. the "current cycle" pill) change only the query.
+watch(
+  () => route.query,
+  (q) => {
+    for (const k of KEYS) {
+      const v = String(q[k] ?? '');
+      if (f[k] !== v) f[k] = v;
+    }
+    if (f.category_id || f.cycle_id || f.from || f.to) moreFilters.value = true;
+  },
+);
 
 let t: ReturnType<typeof setTimeout>;
 watch(
@@ -72,8 +94,8 @@ const types = [
   <div class="space-y-4">
     <div class="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h1 class="text-[22px] font-bold tracking-tight">Transactions</h1>
-        <p class="mt-0.5 text-[13px] text-muted">Tap a row to edit. Transfers move money between wallets and never count as spending.</p>
+        <h1 class="text-[22px] font-bold tracking-tight">Activity</h1>
+        <p class="mt-0.5 text-[13px] text-muted">Every expense, income and transfer. Tap a row to edit it.</p>
       </div>
       <a :href="csvHref" class="btn-secondary"><AppIcon name="download" />Export CSV</a>
     </div>
@@ -83,7 +105,7 @@ const types = [
       <div class="flex flex-col gap-3 md:flex-row md:items-center">
         <label class="relative min-w-0 flex-1">
           <span class="sr-only">Search</span>
-          <AppIcon name="search" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
+          <AppIcon name="search" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
           <input v-model="f.q" class="input pl-9 max-sm:h-11" type="search" placeholder="Search notes, categories, wallets…" />
         </label>
         <div class="segmented grid grid-cols-4 md:inline-flex" role="radiogroup" aria-label="Type">
@@ -139,7 +161,8 @@ const types = [
     </div>
 
     <!-- totals strip -->
-    <div v-if="meta && !loading" class="flex flex-wrap gap-x-6 gap-y-1 px-1 text-[13px] text-muted">
+    <div v-if="loadError && !loading" />
+    <div v-else-if="meta && !loading" class="flex flex-wrap gap-x-6 gap-y-1 px-1 text-[13px] text-muted">
       <span><b class="num text-ink">{{ meta.count }}</b> {{ meta.count === 1 ? 'transaction' : 'transactions' }}</span>
       <span>Income <b class="num text-good-ink">{{ ref$.money(meta.totals.income, meta.totals.base_currency) }}</b></span>
       <span>Spent <b class="num text-ink">{{ ref$.money(meta.totals.expense, meta.totals.base_currency) }}</b></span>
@@ -149,6 +172,9 @@ const types = [
     <!-- ledger -->
     <div class="card px-4 pb-2 sm:px-5">
       <SkeletonList v-if="loading" :rows="10" class="pt-2" />
+      <EmptyState v-else-if="loadError" icon="alert" title="Couldn't load transactions." body="Check your connection or Tailscale, then try again.">
+        <button class="btn-primary" @click="load()">Try again</button>
+      </EmptyState>
       <template v-else-if="items.length">
         <TxList :items="items" grouped actions />
         <div v-if="meta && items.length < meta.count" class="flex justify-center border-t border-line py-3">
@@ -160,8 +186,9 @@ const types = [
       <EmptyState v-else-if="active" icon="search" title="No matches" body="Nothing fits these filters. Try widening the dates or clearing a wallet.">
         <button class="btn-secondary" @click="clear">Clear filters</button>
       </EmptyState>
-      <EmptyState v-else icon="list" title="No transactions yet" body="Log your first expense — it takes a few seconds.">
-        <button class="btn-primary" @click="ui.openQuickAdd()"><AppIcon name="plus" />Add your first expense</button>
+      <EmptyState v-else icon="list" title="No transactions yet" body="Every expense, income and transfer shows up here. Log what you spend, or record your salary when it arrives.">
+        <button class="btn-primary" @click="ui.openQuickAdd()"><AppIcon name="plus" />Add expense</button>
+        <RouterLink :to="{ name: 'rules', query: { payday: '1' } }" class="btn-secondary">Record payday</RouterLink>
       </EmptyState>
     </div>
   </div>

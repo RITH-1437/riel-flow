@@ -20,6 +20,38 @@ export interface QuickAddPreset {
   note?: string;
 }
 
+/** Server field names → words people use in the app. */
+const FIELD_NAMES: Record<string, string> = {
+  account_id: 'Wallet',
+  to_account_id: 'Send-to wallet',
+  target_account_id: 'Wallet',
+  default_income_account_id: 'Salary wallet',
+  category_id: 'Category',
+  amount: 'Amount',
+  to_amount: 'Received amount',
+  opening_balance: 'Starting balance',
+  per_base: 'Rate',
+  payday_day: 'Payday',
+  payday_adjust: 'Weekend payday',
+  default_salary_amount: 'Salary',
+  base_currency: 'Main currency',
+  decimals: 'Decimal places',
+  value: 'Value',
+  method: 'Rule type',
+  name: 'Name',
+  code: 'Code',
+  symbol: 'Symbol',
+  date: 'Date',
+  note: 'Note',
+  kind: 'Type',
+};
+
+/** The server words per-entity conflicts itself; only raw SQLite text and field names need translating. */
+export function friendlyError(msg: string): string {
+  if (/FOREIGN KEY constraint/i.test(msg)) return 'This is still used by other data — remove what uses it first.';
+  return msg.replace(/"([a-z_]+)"/g, (m, k: string) => (Object.hasOwn(FIELD_NAMES, k) ? FIELD_NAMES[k] : m));
+}
+
 export const useUiStore = defineStore('ui', () => {
   const quickAddOpen = ref(false);
   const editing = ref<Transaction | null>(null);
@@ -51,7 +83,7 @@ export const useUiStore = defineStore('ui', () => {
     setTimeout(() => dismiss(id), action ? 7000 : tone === 'error' ? 6000 : 3000);
   }
   function fail(e: unknown) {
-    toast(e instanceof Error ? e.message : String(e), 'error');
+    toast(friendlyError(e instanceof Error ? e.message : String(e)), 'error');
   }
   async function runAction(t: Toast) {
     dismiss(t.id);

@@ -25,7 +25,9 @@ const MONO = "'JetBrains Mono Variable', ui-monospace, monospace";
 
 function render() {
   if (!chart) return;
-  const labels = new Map(props.data.nodes.map((n) => [n.name, n.label]));
+  // Labels are user-entered wallet/category names: escape them before they go into tooltip HTML.
+  const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const labels = new Map(props.data.nodes.map((n) => [n.name, esc(n.label)]));
   const colors = new Map(props.data.nodes.map((n) => [n.name, n.color ?? '#94a3b8']));
   const narrow = (el.value?.clientWidth ?? 800) < 560;
   const dot = (c: string) => `<span style="display:inline-block;width:8px;height:8px;border-radius:9px;background:${c};margin-right:6px"></span>`;
@@ -47,7 +49,7 @@ function render() {
             const t = p.data.target!;
             return `<div style="opacity:.7">${dot(colors.get(s)!)}${labels.get(s)} → ${dot(colors.get(t)!)}${labels.get(t)}</div>${v}`;
           }
-          return `<div>${dot(colors.get(p.data.name!)!)}${p.data.label}</div>${v}`;
+          return `<div>${dot(colors.get(p.data.name!)!)}${esc(p.data.label ?? '')}</div>${v}`;
         },
       },
       series: [

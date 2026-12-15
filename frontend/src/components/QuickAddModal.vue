@@ -62,7 +62,12 @@ const accountId = ref<number | null>(exists(preset?.account_id) ? preset!.accoun
 const toAccountId = ref<number | null>(exists(preset?.to_account_id) ? preset!.to_account_id! : init.to);
 if (toAccountId.value === accountId.value) accountId.value = ref$.activeAccounts.find((a) => a.id !== toAccountId.value)?.id ?? null;
 const toAmount = ref<string>(editing?.to_amount != null ? String(editing.to_amount) : '');
-const toAmountTouched = ref(!!editing && editing.kind === 'transfer');
+// Starts untouched so the received amount follows amount changes; when editing, the original
+// (possibly custom) rate is kept by scaling — see the watch below.
+const toAmountTouched = ref(false);
+const editRate = editing?.kind === 'transfer' && editing.to_amount ? editing.to_amount / editing.amount : null;
+/** Payday-generated rows: only category and note may change (the server enforces this too). */
+const locked = editing?.cycle_id != null;
 const categoryId = ref<number | null>(editing?.category_id ?? (startKind === 'income' ? catByName('Salary') : null));
 const date = ref(editing?.date ?? todayISO());
 const note = ref(editing?.note ?? preset?.note ?? '');
@@ -122,7 +127,12 @@ const safeImpact = computed(() => {
 
 watch([amount, accountId, toAccountId], () => {
   if (!crossCurrency.value || toAmountTouched.value) return;
-  toAmount.value = value.value > 0 ? String(ref$.convert(value.value, account.value!.currency, toAccount.value!.currency)) : '';
+  const to = toAccount.value!;
+  if (value.value <= 0) toAmount.value = '';
+  else if (editRate && accountId.value === editing!.account_id && toAccountId.value === editing!.to_account_id) {
+    const f = 10 ** (ref$.currencyMap.get(to.currency)?.decimals ?? 2);
+    toAmount.value = String(Math.round(value.value * editRate * f) / f);
+  } else toAmount.value = String(ref$.convert(value.value, account.value!.currency, to.currency));
 });
 watch(kind, (k) => {
   if (!editing) {
@@ -138,12 +148,21 @@ watch(kind, (k) => {
   nextTick(() => amountInput.value?.focus());
 });
 
-const canSave = computed(
-  () => value.value > 0 && !!accountId.value && (kind.value !== 'transfer' || (!!toAccountId.value && toAccountId.value !== accountId.value)),
-);
+/** Why Save can't run yet, in words (null when it can). */
+const blockReason = computed(() => {
+  if (!(value.value > 0)) return 'Enter an amount above 0';
+  if (!accountId.value) return 'Choose a wallet';
+  if (kind.value === 'transfer' && (!toAccountId.value || toAccountId.value === accountId.value)) return 'Pick a different wallet to send to';
+  return null;
+});
+const canSave = computed(() => !blockReason.value);
+/** Show the reason only once the user has typed something or tried to save. */
+const touched = ref(false);
+watch([amount, accountId, toAccountId, kind], () => (touched.value = true));
 
 // ------------------------------------------------------------ save with undo
 async function save() {
+  touched.value = true;
   if (!canSave.value || saving.value) return;
   saving.value = true;
   const body: Record<string, unknown> = {
@@ -187,7 +206,10 @@ async function save() {
       amount.value = '';
       note.value = '';
       toAmountTouched.value = false;
-      nextTick(() => amountInput.value?.focus());
+      nextTick(() => {
+        touched.value = false;
+        amountInput.value?.focus();
+      });
     } else ui.closeQuickAdd();
   } catch (e) {
     ui.fail(e);
@@ -220,7 +242,7 @@ const kindHint: Record<TxKind, string> = {
 </script>
 
 <template>
-  <BaseModal :title="editing ? 'Edit transaction' : 'Quick add'" :subtitle="kindHint[kind]" @close="ui.closeQuickAdd()">
+  <BaseModal :title="editing ? 'Edit transaction' : 'Add expense, income or transfer'" :subtitle="kindHint[kind]" @close="ui.closeQuickAdd()">
     <form class="space-y-4" @submit.prevent="save">
       <div class="segmented grid w-full grid-cols-3" role="radiogroup" aria-label="Transaction type">
         <button
@@ -230,6 +252,7 @@ const kindHint: Record<TxKind, string> = {
           role="radio"
           class="seg inline-flex items-center justify-center gap-1.5 max-sm:h-10"
           :aria-checked="kind === k"
+          :disabled="locked"
           @click="kind = k"
         >
           <AppIcon v-if="k === 'transfer'" name="swap" :size="14" />
@@ -249,13 +272,15 @@ const kindHint: Record<TxKind, string> = {
             type="number"
             :inputmode="decimals === 0 ? 'numeric' : 'decimal'"
             min="0"
-            :step="decimals === 0 ? 100 : 0.01"
+            step="any"
             placeholder="0"
+            :disabled="locked"
             required
           />
           <span class="num shrink-0 rounded-md bg-canvas px-2 py-1 text-xs font-semibold text-ink-2">{{ currency }}</span>
         </div>
-        <div class="-mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
+        <p v-if="!editing" class="hint">e.g. 5,000 ៛ for a coffee</p>
+        <div v-if="!locked" class="-mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
           <button
             v-for="p in presetAmounts"
             :key="p"
@@ -293,23 +318,23 @@ const kindHint: Record<TxKind, string> = {
       <div v-if="kind === 'transfer'" class="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
         <div class="min-w-0">
           <label class="label" for="qa-account">From</label>
-          <select id="qa-account" v-model="accountId" class="input">
+          <select id="qa-account" v-model="accountId" class="input" :disabled="locked">
             <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
         </div>
-        <button type="button" class="btn-icon mb-0.5 max-sm:h-11 max-sm:w-11" aria-label="Swap direction" @click="[accountId, toAccountId] = [toAccountId, accountId]">
+        <button type="button" class="btn-icon mb-0.5 max-sm:h-11 max-sm:w-11" aria-label="Swap direction" :disabled="locked" @click="[accountId, toAccountId] = [toAccountId, accountId]">
           <AppIcon name="swap" />
         </button>
         <div class="min-w-0">
           <label class="label" for="qa-to">To</label>
-          <select id="qa-to" v-model="toAccountId" class="input">
+          <select id="qa-to" v-model="toAccountId" class="input" :disabled="locked">
             <option v-for="a in ref$.activeAccounts.filter((x) => x.id !== accountId)" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
           </select>
         </div>
       </div>
       <div v-else>
         <label class="label" for="qa-account">{{ kind === 'income' ? 'Received into' : 'Paid from' }}</label>
-        <select id="qa-account" v-model="accountId" class="input">
+        <select id="qa-account" v-model="accountId" class="input" :disabled="locked">
           <option v-for="a in ref$.activeAccounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option>
         </select>
       </div>
@@ -317,7 +342,7 @@ const kindHint: Record<TxKind, string> = {
       <div v-if="crossCurrency" class="rounded-xl bg-canvas p-3">
         <label class="label" for="qa-toamt">Received in {{ toAccount!.name }}</label>
         <div class="flex items-center gap-2">
-          <input id="qa-toamt" v-model="toAmount" class="input num" type="number" inputmode="decimal" min="0" step="any" @input="toAmountTouched = true" />
+          <input id="qa-toamt" v-model="toAmount" class="input num" type="number" inputmode="decimal" min="0" step="any" :disabled="locked" @input="toAmountTouched = true" />
           <span class="num shrink-0 text-xs font-semibold text-ink-2">{{ toAccount!.currency }}</span>
         </div>
         <p class="hint">Pre-filled at <span class="num">{{ ref$.rateLabel() }}</span>. Change it if the money changer gave a different rate.</p>
@@ -332,7 +357,7 @@ const kindHint: Record<TxKind, string> = {
             v-for="c in categories"
             :key="c.id"
             type="button"
-            class="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition max-sm:h-9 max-sm:px-3"
+            class="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition max-sm:h-11 max-sm:px-3"
             :class="categoryId === c.id ? 'border-ink bg-ink text-white' : 'border-line-strong text-ink-2 hover:border-ink/40'"
             :aria-pressed="categoryId === c.id"
             @click="categoryId = categoryId === c.id ? null : c.id"
@@ -346,11 +371,11 @@ const kindHint: Record<TxKind, string> = {
       <div class="grid grid-cols-[minmax(0,9.5rem)_1fr] gap-3">
         <div>
           <label class="label" for="qa-date">Date</label>
-          <input id="qa-date" v-model="date" class="input num" type="date" required />
+          <input id="qa-date" v-model="date" class="input num" type="date" :disabled="locked" required />
         </div>
         <div class="min-w-0">
           <label class="label" for="qa-note">Note</label>
-          <input id="qa-note" v-model="note" class="input" type="text" maxlength="500" placeholder="Optional" />
+          <input id="qa-note" v-model="note" class="input" type="text" maxlength="500" placeholder="e.g. Lunch with team (optional)" />
         </div>
       </div>
       <div v-if="noteChips.length && !editing" class="-mx-4 -mt-2 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
@@ -367,16 +392,28 @@ const kindHint: Record<TxKind, string> = {
 
       <p v-if="editing?.cycle_id" class="flex gap-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn-ink">
         <AppIcon name="alert" class="mt-px" />
-        Created by a payday split. Editing changes balances but not the cycle's recorded allocation.
+        This was created by a payday. To change it, delete that payday on the Payday page and record it again. You can still change the category and note here.
+      </p>
+
+      <p v-if="touched && blockReason" class="flex items-center gap-2 text-xs font-semibold text-bad-ink max-sm:text-[13px]" role="status">
+        <AppIcon name="alert" :size="14" />{{ blockReason }}
       </p>
 
       <!-- sticky footer keeps the primary action in the thumb zone on mobile -->
       <div class="sticky -bottom-[max(1.25rem,env(safe-area-inset-bottom))] -mx-4 flex items-center justify-between gap-2 border-t border-line bg-surface px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:-bottom-5 sm:-mx-5 sm:px-5 sm:pb-5">
-        <button v-if="editing" type="button" class="btn-danger -ml-2 max-sm:h-11" @click="remove"><AppIcon name="trash" />Delete</button>
+        <button v-if="editing && !locked" type="button" class="btn-danger -ml-2 max-sm:h-11" @click="remove"><AppIcon name="trash" />Delete</button>
+        <span v-else-if="editing" />
         <label v-else class="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-semibold text-ink-2 sm:min-h-0">
           <input v-model="keepOpen" type="checkbox" class="h-4 w-4 accent-ink" /> Add another
         </label>
-        <button type="submit" class="btn-primary min-w-32 max-sm:h-11 max-sm:flex-1" :disabled="!canSave || saving">
+        <button
+          type="submit"
+          class="btn-primary min-w-32 max-sm:h-11 max-sm:flex-1"
+          :class="canSave ? '' : 'opacity-50'"
+          :aria-disabled="!canSave"
+          :disabled="saving"
+          @click="touched = true"
+        >
           {{ saving ? 'Saving…' : editing ? 'Save changes' : `Save ${kindLabel[kind].toLowerCase()}` }}
         </button>
       </div>

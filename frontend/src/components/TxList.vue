@@ -37,6 +37,8 @@ async function remove(t: Transaction) {
     ui.fail(e);
   }
 }
+/** Screen-reader name for a row: note, else category, else amount. */
+const rowName = (t: Transaction) => t.note || t.category_name || ref$.money(t.amount, t.currency);
 const accountColor = (id: number | null) => ref$.account(id)?.color ?? '#94a3b8';
 </script>
 
@@ -103,15 +105,15 @@ const accountColor = (id: number | null) => ref$.account(id)?.color ?? '#94a3b8'
               <span v-else-if="t.kind === 'expense'">{{ ref$.money(-t.amount, t.currency) }}</span>
               <span v-else class="text-muted">
                 {{ ref$.money(t.amount, t.currency) }}
-                <span v-if="t.to_currency && t.to_currency !== t.currency" class="block text-[11px] font-medium text-faint">→ {{ ref$.money(t.to_amount!, t.to_currency) }}</span>
+                <span v-if="t.to_currency && t.to_currency !== t.currency" class="block text-[11px] font-medium text-muted max-sm:text-xs">→ {{ ref$.money(t.to_amount!, t.to_currency) }}</span>
               </span>
             </span>
           </button>
 
           <!-- inline actions (desktop hover; mobile edits by tapping the row) -->
           <div v-if="actions" class="pointer-events-none absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center gap-0.5 rounded-lg bg-surface p-0.5 opacity-0 shadow-card ring-1 ring-line transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 sm:flex">
-            <button class="btn-icon h-7 w-7" :aria-label="`Edit ${t.note ?? 'transaction'}`" @click="ui.openQuickAdd(t)"><AppIcon name="edit" :size="14" /></button>
-            <button class="btn-icon h-7 w-7 hover:!text-bad-ink" :aria-label="`Delete ${t.note ?? 'transaction'}`" @click="remove(t)"><AppIcon name="trash" :size="14" /></button>
+            <button class="btn-icon h-7 w-7" :aria-label="`Edit ${rowName(t)}`" @click="ui.openQuickAdd(t)"><AppIcon name="edit" :size="14" /></button>
+            <button v-if="!t.cycle_id" class="btn-icon h-7 w-7 hover:!text-bad-ink" :aria-label="`Delete ${rowName(t)}`" @click="remove(t)"><AppIcon name="trash" :size="14" /></button>
           </div>
         </li>
       </ul>

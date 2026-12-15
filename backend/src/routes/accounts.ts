@@ -4,6 +4,7 @@ import { conflict, idParam } from '../lib/http.js';
 import { asObject, opt, req } from '../lib/validate.js';
 import { getAccount, listAccounts } from '../services/accounts.js';
 import { Fx } from '../services/currency.js';
+import { getSettings } from '../services/settings.js';
 
 const KINDS = ['bank', 'cash', 'savings', 'wallet', 'investment'] as const;
 
@@ -59,6 +60,18 @@ export default async function accountRoutes(app: FastifyInstance) {
   app.delete('/accounts/:id', async (r, reply) => {
     const id = idParam(r.params);
     getAccount(id);
+    if (getSettings().default_income_account_id === id)
+      throw conflict('This is your salary wallet — pick another salary wallet in Settings first.');
+    if (
+      get(
+        `SELECT 1 FROM transactions WHERE account_id = :id OR to_account_id = :id
+         UNION ALL SELECT 1 FROM allocation_rules WHERE target_account_id = :id
+         UNION ALL SELECT 1 FROM cycles WHERE income_account_id = :id
+         UNION ALL SELECT 1 FROM cycle_allocations WHERE account_id = :id LIMIT 1`,
+        { id },
+      )
+    )
+      throw conflict('This wallet is still used by transactions or rules — archive it instead.');
     run('DELETE FROM accounts WHERE id = :id', { id });
     reply.code(204);
   });

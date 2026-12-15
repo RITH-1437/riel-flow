@@ -109,7 +109,7 @@
   @apply btn text-bad-ink hover:bg-bad/8;
 }
 @utility btn-icon {
-  @apply inline-flex h-10 w-10 sm:h-8 sm:w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-ink;
+  @apply inline-flex h-11 w-11 sm:h-8 sm:w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-ink;
 }
 @utility input {
   @apply h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-base sm:h-9 sm:text-[13px] text-ink transition-shadow placeholder:text-faint focus:border-ink focus:ring-3 focus:ring-ink/8 focus:outline-none;

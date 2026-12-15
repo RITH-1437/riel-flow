@@ -34,7 +34,7 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
         </div>
         <p class="num mt-1 pl-4 text-[13px] whitespace-nowrap min-[400px]:mt-0 min-[400px]:pl-0 min-[400px]:text-right">
           <span class="font-semibold">{{ ref$.money(b.spent, b.currency) }}</span>
-          <span class="text-faint"> / {{ ref$.money(b.allocated, b.currency) }}</span>
+          <span class="text-muted"> / {{ ref$.money(b.allocated, b.currency) }}</span>
         </p>
       </div>
 
@@ -44,14 +44,14 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
           v-if="pace !== null && !isSaving(b)"
           class="absolute -top-1 h-4 w-[2px] rounded-full bg-ink/60 ring-2 ring-surface"
           :style="{ left: `calc(${pace * 100}% - 1px)` }"
-          title="Even pace: where spending would be if spread evenly across the cycle"
+          title="Where you should be today if spending is spread evenly across the cycle"
         />
       </div>
 
       <div class="mt-1.5 flex items-center justify-between gap-2 text-xs">
         <p class="num flex min-w-0 items-center gap-1" :class="{ 'font-semibold text-bad-ink': state(b) === 'over', 'font-semibold text-warn-ink': state(b) === 'ahead', 'text-muted': state(b) === 'ok' || state(b) === 'saving' }">
           <template v-if="state(b) === 'over'"><AppIcon name="alert" :size="13" />Over by {{ ref$.money(-b.remaining, b.currency) }}</template>
-          <template v-else-if="state(b) === 'ahead'"><AppIcon name="up" :size="13" />Ahead of pace · {{ ref$.money(b.remaining, b.currency) }} left</template>
+          <template v-else-if="state(b) === 'ahead'"><AppIcon name="up" :size="13" />Spending fast · {{ ref$.money(b.remaining, b.currency) }} left</template>
           <template v-else-if="state(b) === 'saving'">{{ ref$.money(b.allocated - b.spent, b.currency) }} saved this cycle</template>
           <template v-else>{{ ref$.money(b.remaining, b.currency) }} left</template>
         </p>

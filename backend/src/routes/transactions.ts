@@ -1,12 +1,32 @@
 import type { FastifyInstance } from 'fastify';
 import { all, get, run } from '../db/index.js';
 import { today } from '../lib/dates.js';
-import { badRequest, idParam, notFound } from '../lib/http.js';
+import { badRequest, conflict, idParam, notFound } from '../lib/http.js';
 import { asObject, opt, req, type Obj } from '../lib/validate.js';
 import { getAccount } from '../services/accounts.js';
 import { Fx } from '../services/currency.js';
 
 const KINDS = ['income', 'expense', 'transfer'] as const;
+
+/** Payday-generated rows feed the cycle figures; only cosmetic fields (category, note) may change. */
+const PAYDAY_LOCKED = ['kind', 'date', 'account_id', 'amount', 'to_account_id', 'to_amount'] as const;
+/** True if the body tries to change a locked field of a payday row. Amounts compare with a tolerance
+ * (not re-rounded) so a later change to a currency's decimals can't cause false conflicts. */
+function changesLocked(body: Obj, existing: Obj): boolean {
+  return PAYDAY_LOCKED.some((k) => {
+    if (!(k in body)) return false;
+    const a = body[k] ?? null;
+    const b = existing[k] ?? null;
+    if (k === 'amount' || k === 'to_amount') {
+      if (a === null || b === null) return a !== b;
+      return Math.abs(Number(a) - Number(b)) > 1e-6 * Math.max(1, Math.abs(Number(b)));
+    }
+    if (k === 'account_id' || k === 'to_account_id') return Number(a ?? 0) !== Number(b ?? 0);
+    return String(a) !== String(b);
+  });
+}
+const PAYDAY_LOCKED_MSG =
+  'This was created by a payday. To change it, delete that payday on the Payday page and record it again.';
 
 export const TX_SELECT = `
   SELECT t.*,
@@ -74,6 +94,7 @@ function buildFilter(q: Record<string, string | undefined>) {
       id: Number(q.cycle_id),
     });
     if (c) (where.push('t.date BETWEEN :cs AND :ce'), (p.cs = c.start_date), (p.ce = c.end_date));
+    else where.push('0'); // unknown cycle: match nothing rather than everything
   }
   if (q.q) (where.push('(t.note LIKE :q OR c.name LIKE :q OR a.name LIKE :q)'), (p.q = `%${q.q}%`));
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', p };
@@ -135,9 +156,12 @@ export default async function transactionRoutes(app: FastifyInstance) {
     if (!existing) throw notFound('Transaction');
     const body = asObject(r.body);
     // Re-derive to_amount from the new amount unless the client sent one explicitly.
-    if (!('to_amount' in body) && ('amount' in body || 'account_id' in body || 'to_account_id' in body))
+    if (existing.cycle_id == null && !('to_amount' in body) && ('amount' in body || 'account_id' in body || 'to_account_id' in body))
       existing.to_amount = null;
+    if (existing.cycle_id != null && changesLocked(body, existing)) throw conflict(PAYDAY_LOCKED_MSG);
     const t = read({ ...existing, ...body });
+    // Payday rows keep their stored money fields exactly (read() may re-round them).
+    if (existing.cycle_id != null) for (const k of PAYDAY_LOCKED) (t as Record<string, unknown>)[k] = existing[k];
     run(
       `UPDATE transactions SET date = :date, kind = :kind, account_id = :account_id, amount = :amount,
        to_account_id = :to_account_id, to_amount = :to_amount, category_id = :category_id, note = :note
@@ -148,7 +172,11 @@ export default async function transactionRoutes(app: FastifyInstance) {
   });
 
   app.delete('/transactions/:id', async (r, reply) => {
-    if (!run('DELETE FROM transactions WHERE id = :id', { id: idParam(r.params) }).changes) throw notFound('Transaction');
+    const id = idParam(r.params);
+    const existing = get<{ cycle_id: number | null }>('SELECT cycle_id FROM transactions WHERE id = :id', { id });
+    if (!existing) throw notFound('Transaction');
+    if (existing.cycle_id != null) throw conflict(PAYDAY_LOCKED_MSG);
+    run('DELETE FROM transactions WHERE id = :id', { id });
     reply.code(204);
   });
 

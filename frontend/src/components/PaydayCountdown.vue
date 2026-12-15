@@ -55,10 +55,10 @@ const showMath = ref(false);
       >
         <span>
           <span class="block text-xs font-semibold text-white/55">Safe to spend / day</span>
-          <span v-if="showMath && spendableRemaining" class="num mt-0.5 block text-[11px] text-white/45">
+          <span v-if="showMath && spendableRemaining" class="num mt-0.5 block text-[11px] text-white/60 max-sm:text-xs">
             {{ spendableRemaining }} left in spending wallets ÷ {{ period!.days_left }} days
           </span>
-          <span v-else class="mt-0.5 block text-[11px] text-white/40">Tap to see how it's calculated</span>
+          <span v-else class="mt-0.5 block text-[11px] text-white/60 max-sm:text-xs">What you can spend each day until payday and still stay on budget.</span>
         </span>
         <span class="num shrink-0 text-[22px] font-semibold text-good">{{ safeDaily }}</span>
       </button>
