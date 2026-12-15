@@ -361,7 +361,7 @@ const PRETTY: Record<string, string> = {
               :aria-checked="!a.archived"
               :aria-label="`${a.name} active`"
               :title="a.archived ? 'Archived — click to reactivate' : 'Active — click to archive'"
-              class="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+              class="hit relative h-5 w-9 shrink-0 rounded-full transition-colors"
               :class="!a.archived ? 'bg-good' : 'bg-ink/15'"
               @click="toggleArchived(a)"
             >

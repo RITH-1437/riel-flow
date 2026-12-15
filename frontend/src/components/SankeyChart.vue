@@ -8,14 +8,21 @@ import type { SankeyData } from '@/types';
 
 echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
 
-const props = defineProps<{ data: SankeyData; format: (v: number) => string }>();
+const props = defineProps<{
+  data: SankeyData;
+  /** Base-currency amount. */
+  format: (v: number) => string;
+  /** Amount in a wallet's own currency (e.g. 100,000 ៛). */
+  formatNative: (v: number, currency: string) => string;
+}>();
 const el = ref<HTMLDivElement>();
 /** Grow the chart with its busiest column so small nodes keep readable labels. */
 const height = computed(() => {
   const n = props.data.nodes;
   const accts = n.filter((x) => x.name.startsWith('acct:')).length;
-  const outs = n.filter((x) => x.name.startsWith('cat:') || x.name === 'remaining').length;
-  return Math.max(360, Math.min(760, Math.max(accts, outs) * 58));
+  const outs = n.filter((x) => !x.name.startsWith('acct:')).length;
+  // Two-line labels need ~30px each plus the gap, so small nodes never overlap.
+  return Math.max(380, Math.min(960, Math.max(accts, outs) * 64));
 });
 let chart: echarts.ECharts | null = null;
 let ro: ResizeObserver | null = null;
@@ -29,6 +36,11 @@ function render() {
   const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
   const labels = new Map(props.data.nodes.map((n) => [n.name, esc(n.label)]));
   const colors = new Map(props.data.nodes.map((n) => [n.name, n.color ?? '#94a3b8']));
+  const byName = new Map(props.data.nodes.map((n) => [n.name, n]));
+  const mono = (s: string) => `<div style="font-family:${MONO};font-size:13px;font-weight:600;margin-top:4px">${s}</div>`;
+  /** "100,000 ៛ ($25.00)" for a non-base wallet, else "$25.00". */
+  const amount = (base: number, native?: { amount: number; currency: string }) =>
+    native ? `${props.formatNative(native.amount, native.currency)} <span style="opacity:.6">(${props.format(base)})</span>` : props.format(base);
   const narrow = (el.value?.clientWidth ?? 800) < 560;
   const dot = (c: string) => `<span style="display:inline-block;width:8px;height:8px;border-radius:9px;background:${c};margin-right:6px"></span>`;
   chart.setOption(
@@ -42,14 +54,23 @@ function render() {
         borderWidth: 0,
         textStyle: { color: '#fff', fontSize: 12, fontFamily: SANS },
         extraCssText: 'border-radius:10px;box-shadow:0 12px 32px -8px rgba(15,23,42,.35);',
-        formatter: (p: { dataType: string; data: { source?: string; target?: string; label?: string; name?: string }; value: number }) => {
-          const v = `<div style="font-family:${MONO};font-size:13px;font-weight:600;margin-top:4px">${props.format(p.value)}</div>`;
+        formatter: (p: {
+          dataType: string;
+          data: { source?: string; target?: string; label?: string; name?: string; native?: { amount: number; currency: string } };
+          value: number;
+        }) => {
           if (p.dataType === 'edge') {
             const s = p.data.source!;
             const t = p.data.target!;
-            return `<div style="opacity:.7">${dot(colors.get(s)!)}${labels.get(s)} → ${dot(colors.get(t)!)}${labels.get(t)}</div>${v}`;
+            return `<div style="opacity:.7">${dot(colors.get(s)!)}${labels.get(s)} → ${dot(colors.get(t)!)}${labels.get(t)}</div>${mono(amount(p.value, p.data.native))}`;
           }
-          return `<div>${dot(colors.get(p.data.name!)!)}${esc(p.data.label ?? '')}</div>${v}`;
+          const n = byName.get(p.data.name!);
+          const head = `<div>${dot(colors.get(p.data.name!)!)}${esc(p.data.label ?? '')}</div>`;
+          if (n?.balance == null || !n.currency) return head + mono(props.format(p.value));
+          // Wallet: money that moved through it, and what is left in it.
+          const left = props.data.links.find((l) => l.source === n.name && l.target.startsWith('left:'));
+          const leftText = left ? amount(left.value, left.native) : props.formatNative(n.balance, n.currency);
+          return `${head}<div style="opacity:.7;margin-top:4px">Moved through · ${props.format(p.value)}</div><div style="opacity:.7">Left in wallet · <b style="font-family:${MONO}">${leftText}</b></div>`;
         },
       },
       series: [
@@ -60,7 +81,7 @@ function render() {
           top: 6,
           bottom: 6,
           nodeWidth: 10,
-          nodeGap: narrow ? 10 : 14,
+          nodeGap: narrow ? 16 : 22,
           nodeAlign: 'justify',
           layoutIterations: 64,
           draggable: false,

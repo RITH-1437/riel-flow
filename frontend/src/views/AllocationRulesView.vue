@@ -318,7 +318,7 @@ function cycleRate(c: CycleListItem) {
               role="switch"
               :aria-checked="!!r.active"
               :aria-label="`${r.name} active`"
-              class="relative h-5 w-9 rounded-full transition-colors"
+              class="hit relative h-5 w-9 rounded-full transition-colors"
               :class="r.active ? 'bg-good' : 'bg-ink/15'"
               @click="toggle(r)"
             >

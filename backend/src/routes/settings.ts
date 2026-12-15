@@ -3,6 +3,7 @@ import { all, get, run, tx } from '../db/index.js';
 import { badRequest, conflict, notFound } from '../lib/http.js';
 import { asObject, opt, req } from '../lib/validate.js';
 import { listCurrencies } from '../services/currency.js';
+import { syncOpenCycleEnd } from '../services/payday.js';
 import { getSettings, updateSettings } from '../services/settings.js';
 
 const ADJUST = ['none', 'previous_business_day', 'next_business_day'] as const;
@@ -13,13 +14,19 @@ export default async function settingsRoutes(app: FastifyInstance) {
   app.put('/settings', async (r) => {
     const b = asObject(r.body);
     const income = b.default_income_account_id;
-    return updateSettings({
+    return tx(() => {
+      const before = getSettings();
+      const after = updateSettings({
       base_currency: opt.string(b, 'base_currency', 6)?.toUpperCase(),
       payday_day: opt.number(b, 'payday_day', { integer: true, min: 1, max: 31 }),
       payday_adjust: opt.oneOf(b, 'payday_adjust', ADJUST),
       default_salary_amount: opt.number(b, 'default_salary_amount', { min: 0 }),
       default_income_account_id:
         income === null ? null : opt.number(b, 'default_income_account_id', { integer: true, positive: true }),
+      });
+      // A new payday day or weekend rule moves the open cycle's end, so the countdown follows it.
+      if (after.payday_day !== before.payday_day || after.payday_adjust !== before.payday_adjust) syncOpenCycleEnd();
+      return after;
     });
   });
 

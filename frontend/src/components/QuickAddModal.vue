@@ -383,7 +383,7 @@ const kindHint: Record<TxKind, string> = {
           v-for="r in noteChips"
           :key="r.note"
           type="button"
-          class="h-9 shrink-0 rounded-md bg-canvas px-2.5 text-xs font-medium whitespace-nowrap text-ink-2 transition hover:bg-ink/8 sm:h-7 sm:px-2"
+          class="hit h-9 shrink-0 rounded-md bg-canvas px-2.5 text-xs font-medium whitespace-nowrap text-ink-2 transition hover:bg-ink/8 sm:h-7 sm:px-2"
           @click="useNote(r)"
         >
           {{ r.note }}

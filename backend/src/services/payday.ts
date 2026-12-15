@@ -202,6 +202,25 @@ export function runPayday(input: PaydayInput): number {
   });
 }
 
+/**
+ * Re-aligns the open (latest) cycle's end with the current payday settings: it ends the day before
+ * the scheduled payday after the one it started on. Earlier cycles are closed by the next cycle's
+ * start and are left alone. Run after the payday day/weekend rule changes, and on startup.
+ */
+export function syncOpenCycleEnd() {
+  tx(() => {
+    const c = get<{ id: number; start_date: string; end_date: string }>(
+      'SELECT id, start_date, end_date FROM cycles ORDER BY start_date DESC LIMIT 1',
+    );
+    if (!c) return;
+    const s = getSettings();
+    const scheduled = scheduledPaydayFor(c.start_date, s.payday_day, s.payday_adjust);
+    let end = addDays(paydayAfter(scheduled, s.payday_day, s.payday_adjust), -1);
+    if (end < c.start_date) end = c.start_date;
+    if (end !== c.end_date) run('UPDATE cycles SET end_date = :end WHERE id = :id', { id: c.id, end });
+  });
+}
+
 /** Deletes a cycle with its generated salary + split transactions, and re-links neighbour dates. */
 export function deleteCycle(id: number) {
   tx(() => {
@@ -237,7 +256,9 @@ export function listCycles() {
   const spent = all<{ id: number; currency: string; total: number }>(`
     SELECT c.id, a.currency, SUM(t.amount) AS total
     FROM cycles c
-    JOIN transactions t ON t.kind = 'expense' AND t.date BETWEEN c.start_date AND c.end_date
+    JOIN transactions t ON t.kind = 'expense' AND t.date >= c.start_date
+      -- the open (latest) cycle has no end yet: same window as the dashboard
+      AND (t.date <= c.end_date OR NOT EXISTS (SELECT 1 FROM cycles n WHERE n.start_date > c.start_date))
     JOIN accounts a ON a.id = t.account_id
     GROUP BY c.id, a.currency`);
   const saved = all<{ id: number; currency: string; total: number }>(`
@@ -285,13 +306,19 @@ interface SankeyNode {
   name: string;
   label: string;
   color?: string;
+  /** Wallet nodes: balance at the end of the window, in the wallet's currency. */
+  balance?: number;
+  currency?: string;
 }
 
 export function cycleSummary(id: number) {
   const cycle = get<Cycle>('SELECT * FROM cycles WHERE id = :id', { id });
   if (!cycle) throw notFound('Cycle');
   const fx = new Fx();
-  const range = { s: cycle.start_date, e: cycle.end_date };
+  // The open (latest) cycle counts everything since its payday: until the next payday is recorded,
+  // later-dated entries are still paid from this salary, and its end balances equal the live ones.
+  const isOpen = !get('SELECT 1 FROM cycles WHERE start_date > :s', { s: cycle.start_date });
+  const range = { s: cycle.start_date, e: isOpen ? '9999-12-31' : cycle.end_date };
   const t = today();
 
   const accounts = new Map(
@@ -397,75 +424,208 @@ export function cycleSummary(id: number) {
     .map((r) => ({ ...r, base: Math.round(r.base * 100) / 100 }))
     .sort((a, b) => b.base - a.base);
 
-  // --- sankey (base currency): Salary → accounts → categories / Remaining
+  // --- money flow (base currency). Left: what each wallet held when the cycle started, the salary and
+  // other income. Middle: wallets, including transfers between them. Right: spending by category and
+  // what is left in the wallets. Every wallet's inflow equals its outflow, and the "left" nodes add up
+  // to the wallet balances at the end of the window — the live balances for the open cycle.
+  interface SankeyLink {
+    source: string;
+    target: string;
+    value: number;
+    /** Same amount in the wallet's own currency, when that isn't the base currency. */
+    native?: { amount: number; currency: string };
+  }
   const nodes = new Map<string, SankeyNode>();
-  const links: { source: string; target: string; value: number }[] = [];
+  const links: SankeyLink[] = [];
+  const flowIn = new Map<number, number>();
+  const flowOut = new Map<number, number>();
+  const bump = (m: Map<number, number>, aid: number, v: number) => m.set(aid, (m.get(aid) ?? 0) + v);
   const node = (name: string, label: string, color?: string | null) => {
     if (!nodes.has(name)) nodes.set(name, { name, label, ...(color ? { color } : {}) });
     return name;
   };
-  const link = (source: string, target: string, value: number) => {
-    const v = Math.round(value * 100) / 100;
-    if (v > 0) links.push({ source, target, value: v });
-  };
-  const inflow = new Map<number, number>();
-  const outflow = new Map<number, number>();
-  const salaryNode = node('salary', 'Salary', '#257de0');
-  for (const b of budgetItems) {
-    const v = fx.toBase(b.allocated, b.currency);
-    if (v <= 0) continue;
-    link(salaryNode, node(`acct:${b.account_id}`, b.account_name, b.color), v);
-    inflow.set(b.account_id, (inflow.get(b.account_id) ?? 0) + v);
-  }
-  for (const o of otherIncome) {
-    const v = fx.toBase(o.total, acct(o.account_id).currency);
-    link(node('other-income', 'Other income', '#008a17'), node(`acct:${o.account_id}`, acct(o.account_id).name, acct(o.account_id).color), v);
-    inflow.set(o.account_id, (inflow.get(o.account_id) ?? 0) + v);
-  }
-  for (const e of expenses) {
-    const a = acct(e.account_id);
-    const v = fx.toBase(e.total, a.currency);
-    const c = e.category_id != null ? categories.get(e.category_id) : undefined;
-    link(
-      node(`acct:${a.id}`, a.name, a.color),
-      node(`cat:${e.category_id ?? 'none'}`, c?.name ?? 'Uncategorised', c?.color ?? '#8a8a8a'),
-      v,
-    );
-    outflow.set(a.id, (outflow.get(a.id) ?? 0) + v);
-  }
-  for (const aid of new Set([...inflow.keys(), ...outflow.keys()])) {
-    const diff = (inflow.get(aid) ?? 0) - (outflow.get(aid) ?? 0);
+  const walletNode = (aid: number) => {
     const a = acct(aid);
-    if (diff > 0.005) link(`acct:${aid}`, node('remaining', 'Remaining', '#d4d4d4'), diff);
-    else if (diff < -0.005) link(node('prior', 'Prior balance', '#a3a3a3'), `acct:${aid}`, -diff);
-    node(`acct:${aid}`, a.name, a.color);
+    return node(`acct:${aid}`, a.name, a.color);
+  };
+  const link = (source: string, target: string, value: number, cur?: string) => {
+    const v = Math.round(value * 100) / 100;
+    if (v <= 0) return;
+    links.push({
+      source,
+      target,
+      value: v,
+      ...(cur && cur !== fx.base ? { native: { amount: fx.convert(value, fx.base, cur), currency: cur } } : {}),
+    });
+  };
+  /** Money entering wallet `aid` from a source node, and leaving it to a destination node. */
+  const into = (from: string, aid: number, v: number) => {
+    if (v <= 0) return;
+    link(from, walletNode(aid), v, acct(aid).currency);
+    bump(flowIn, aid, v);
+  };
+  const outOf = (aid: number, to: string, v: number) => {
+    if (v <= 0) return;
+    link(walletNode(aid), to, v, acct(aid).currency);
+    bump(flowOut, aid, v);
+  };
+
+  // Balance of every wallet at the start and at the end of the window, in its own currency.
+  const balances = all<{ id: number; opening: number; ending: number; archived: number }>(
+    `SELECT a.id, a.archived,
+       a.opening_balance + COALESCE(SUM(CASE WHEN t.date < :s THEN t.delta END), 0) AS opening,
+       a.opening_balance + COALESCE(SUM(CASE WHEN t.date <= :e THEN t.delta END), 0) AS ending
+     FROM accounts a LEFT JOIN (
+       SELECT account_id AS id, date, CASE WHEN kind = 'income' THEN amount ELSE -amount END AS delta FROM transactions
+       UNION ALL
+       SELECT to_account_id, date, to_amount FROM transactions WHERE kind = 'transfer'
+     ) t ON t.id = a.id
+     GROUP BY a.id`,
+    range,
+  );
+  const salaryIn = all<{ account_id: number; total: number }>(
+    `SELECT account_id, SUM(amount) AS total FROM transactions
+     WHERE kind = 'income' AND cycle_id = :id AND date BETWEEN :s AND :e GROUP BY account_id`,
+    { ...range, id },
+  );
+  const transfers = all<{ account_id: number; to_account_id: number; amount: number }>(
+    `SELECT account_id, to_account_id, SUM(amount) AS amount FROM transactions
+     WHERE kind = 'transfer' AND date BETWEEN :s AND :e GROUP BY account_id, to_account_id`,
+    range,
+  );
+
+  for (const b of balances) {
+    const v = fx.toBase(b.opening, acct(b.id).currency);
+    if (v > 0) into(node('opening', 'Already in wallets', '#94a3b8'), b.id, v);
+    else if (v < 0) outOf(b.id, node('prior-overdraft', 'Earlier overdraft', '#a3a3a3'), -v);
+  }
+  for (const s of salaryIn) into(node('salary', 'Salary', '#257de0'), s.account_id, fx.toBase(s.total, acct(s.account_id).currency));
+  for (const o of otherIncome) into(node('other-income', 'Other income', '#008a17'), o.account_id, fx.toBase(o.total, acct(o.account_id).currency));
+
+  // Transfers between wallets: net out opposite directions, then cancel any loop (A → B → C → A) so the
+  // chart stays acyclic. Cancelling a loop takes the same amount in and out of each wallet on it, so
+  // every wallet still balances.
+  const moved = new Map<number, Map<number, number>>();
+  const edge = (a: number, b: number) => moved.get(a)?.get(b) ?? 0;
+  const setEdge = (a: number, b: number, v: number) => {
+    if (!moved.has(a)) moved.set(a, new Map());
+    if (v > 1e-9) moved.get(a)!.set(b, v);
+    else moved.get(a)!.delete(b);
+  };
+  for (const t of transfers) {
+    if (t.account_id === t.to_account_id) continue;
+    const v = fx.toBase(t.amount, acct(t.account_id).currency);
+    const back = edge(t.to_account_id, t.account_id);
+    if (back >= v) setEdge(t.to_account_id, t.account_id, back - v);
+    else {
+      setEdge(t.to_account_id, t.account_id, 0);
+      setEdge(t.account_id, t.to_account_id, edge(t.account_id, t.to_account_id) + v - back);
+    }
+  }
+  const findLoop = (): number[] | null => {
+    const state = new Map<number, 1 | 2>();
+    const path: number[] = [];
+    const dfs = (n: number): number[] | null => {
+      state.set(n, 1);
+      path.push(n);
+      for (const m of moved.get(n)?.keys() ?? []) {
+        if (state.get(m) === 1) return path.slice(path.indexOf(m));
+        if (!state.has(m)) {
+          const found = dfs(m);
+          if (found) return found;
+        }
+      }
+      path.pop();
+      state.set(n, 2);
+      return null;
+    };
+    for (const n of moved.keys()) if (!state.has(n)) {
+      const found = dfs(n);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (let loop = findLoop(); loop; loop = findLoop()) {
+    const pairs = loop.map((n, i) => [n, loop[(i + 1) % loop.length]] as const);
+    const min = Math.min(...pairs.map(([a, b]) => edge(a, b)));
+    for (const [a, b] of pairs) setEdge(a, b, edge(a, b) - min);
+  }
+  for (const [from, tos] of moved)
+    for (const [to, v] of tos) {
+      link(walletNode(from), walletNode(to), v, acct(from).currency);
+      bump(flowOut, from, v);
+      bump(flowIn, to, v);
+    }
+
+  for (const e of expenses) {
+    const c = e.category_id != null ? categories.get(e.category_id) : undefined;
+    outOf(
+      e.account_id,
+      node(`cat:${e.category_id ?? 'none'}`, c?.name ?? 'Uncategorised', c?.color ?? '#8a8a8a'),
+      fx.toBase(e.total, acct(e.account_id).currency),
+    );
+  }
+
+  // What is left, grouped like the Balances card: savings, spending wallets, and archived wallets.
+  let inWalletsBase = 0;
+  let spendableLeftBase = 0;
+  for (const b of balances) {
+    const a = acct(b.id);
+    const v = fx.toBase(b.ending, a.currency);
+    if (!b.archived) inWalletsBase += v;
+    const saving = a.kind === 'savings' || a.kind === 'investment';
+    if (!b.archived && !saving) spendableLeftBase += Math.max(0, v);
+    if (v > 0) {
+      const to = b.archived
+        ? node('left:archived', 'In archived wallets', '#cbd5e1')
+        : saving
+          ? node('left:saved', 'In savings', '#6a4ce2')
+          : node('left:spend', 'Left to spend', '#10b981');
+      outOf(b.id, to, v);
+    } else if (v < 0) into(node('overdrawn', 'Overdrawn', '#f43f5e'), b.id, -v);
+  }
+  // Transfers between currencies can gain or lose a little at the exchange rate: show it so each
+  // wallet still balances.
+  for (const aid of new Set([...flowIn.keys(), ...flowOut.keys()])) {
+    const diff = (flowIn.get(aid) ?? 0) - (flowOut.get(aid) ?? 0);
+    if (diff > 0.005) outOf(aid, node('fx', 'Exchange difference', '#a3a3a3'), diff);
+    else if (diff < -0.005) into(node('fx', 'Exchange difference', '#a3a3a3'), aid, -diff);
   }
   const usedNodes = new Set(links.flatMap((l) => [l.source, l.target]));
+  // Wallet nodes carry their end balance (native currency) for the chart's tooltip.
+  for (const b of balances) {
+    const n = nodes.get(`acct:${b.id}`);
+    if (n) Object.assign(n, { balance: fx.round(b.ending, acct(b.id).currency), currency: acct(b.id).currency });
+  }
 
   // --- totals & pacing
   const salaryBase = fx.toBase(cycle.salary_amount, cycle.salary_currency);
+  // Income is what actually arrived in the wallets (the same figures the flow chart starts from).
+  const salaryInBase = salaryIn.reduce((s, o) => s + fx.toBase(o.total, acct(o.account_id).currency), 0);
   const otherIncomeBase = otherIncome.reduce((s, o) => s + fx.toBase(o.total, acct(o.account_id).currency), 0);
   const expenseBase = byCategory.reduce((s, c) => s + c.base, 0);
   const daysTotal = Math.round((Date.parse(cycle.end_date) - Date.parse(cycle.start_date)) / 86_400_000) + 1;
   const daysElapsed = Math.min(daysTotal, Math.max(0, Math.round((Date.parse(t) - Date.parse(cycle.start_date)) / 86_400_000) + 1));
   const daysLeft = Math.max(0, daysTotal - daysElapsed + (t >= cycle.start_date && t <= cycle.end_date ? 1 : 0));
-  const spendableRemainingBase = budgetItems
-    .filter((b) => b.kind !== 'savings' && b.kind !== 'investment')
-    .reduce((s, b) => s + Math.max(0, fx.toBase(b.remaining, b.currency)), 0);
+  // Still to spend = money really left in spending wallets (never more than they hold).
+  const spendableRemainingBase = spendableLeftBase;
 
   const r2 = (n: number) => Math.round(n * 100) / 100;
   return {
     cycle,
     base_currency: fx.base,
+    is_open: isOpen,
     period: { today: t, days_total: daysTotal, days_elapsed: daysElapsed, days_left: daysLeft },
     salary: { amount: cycle.salary_amount, currency: cycle.salary_currency, base: salaryBase },
     unallocated: { amount: unallocated, currency: cycle.salary_currency },
     budgets: budgetItems.map((b) => ({ ...b, ratio: Number.isFinite(b.ratio) ? r2(b.ratio) : null })),
     by_category: byCategory,
     totals: {
-      income_base: r2(salaryBase + otherIncomeBase),
+      income_base: r2(salaryInBase + otherIncomeBase),
       expense_base: r2(expenseBase),
-      net_base: r2(salaryBase + otherIncomeBase - expenseBase),
+      net_base: r2(salaryInBase + otherIncomeBase - expenseBase),
+      /** Balance of all active wallets at the end of the window: equals the Balances card for the open cycle. */
+      in_wallets_base: r2(inWalletsBase),
       spendable_remaining_base: r2(spendableRemainingBase),
       safe_daily_base: daysLeft > 0 ? r2(spendableRemainingBase / daysLeft) : 0,
     },

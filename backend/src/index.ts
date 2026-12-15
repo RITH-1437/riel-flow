@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import { closeDb, DB_PATH, initDb } from './db/index.js';
+import { syncOpenCycleEnd } from './services/payday.js';
 import { HttpError } from './lib/http.js';
 import accountRoutes from './routes/accounts.js';
 import backupRoutes from './routes/backup.js';
@@ -9,6 +10,8 @@ import settingsRoutes from './routes/settings.js';
 import transactionRoutes from './routes/transactions.js';
 
 initDb();
+// Keep the open pay cycle in step with the payday setting (fixes cycles made under an older one).
+syncOpenCycleEnd();
 
 const app = Fastify({
   logger: { level: process.env.LOG_LEVEL ?? 'info' },

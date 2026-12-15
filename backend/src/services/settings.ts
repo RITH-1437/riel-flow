@@ -16,8 +16,8 @@ export interface Settings {
 
 const DEFAULTS: Settings = {
   base_currency: 'USD',
-  payday_day: 25,
-  payday_adjust: 'previous_business_day',
+  payday_day: 30,
+  payday_adjust: 'none',
   default_salary_amount: 0,
   default_income_account_id: null,
   last_backup_at: null,

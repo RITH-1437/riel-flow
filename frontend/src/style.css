@@ -129,6 +129,21 @@
 @utility seg {
   @apply h-10 cursor-pointer sm:h-8 rounded-md px-3 text-[13px] font-semibold whitespace-nowrap text-muted transition hover:text-ink aria-checked:bg-surface aria-checked:text-ink aria-checked:shadow-card aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-card;
 }
+/* Grows the touch area of a small control to 44x44 on touchscreens without changing how it looks. */
+@utility hit {
+  position: relative;
+  @media (pointer: coarse) {
+    &::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
 @utility dot {
   @apply inline-block h-2 w-2 shrink-0 rounded-full;
 }

@@ -8,8 +8,8 @@ export function seed() {
   tx(() => {
     const settings: Record<string, unknown> = {
       base_currency: 'USD',
-      payday_day: 25,
-      payday_adjust: 'previous_business_day',
+      payday_day: 30,
+      payday_adjust: 'none',
       default_salary_amount: 1000,
     };
     for (const [key, value] of Object.entries(settings))

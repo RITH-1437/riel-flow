@@ -136,13 +136,17 @@ export interface Budget {
 }
 
 export interface SankeyData {
-  nodes: { name: string; label: string; color?: string }[];
-  links: { source: string; target: string; value: number }[];
+  /** Wallet nodes also carry their end balance in the wallet's own currency. */
+  nodes: { name: string; label: string; color?: string; balance?: number; currency?: string }[];
+  /** `native`: the same amount in the wallet's currency, when that isn't the base currency. */
+  links: { source: string; target: string; value: number; native?: { amount: number; currency: string } }[];
 }
 
 export interface CycleSummary {
   cycle: Cycle;
   base_currency: string;
+  /** Latest cycle: counts everything since its payday, so its end balances are the live ones. */
+  is_open: boolean;
   period: { today: string; days_total: number; days_elapsed: number; days_left: number };
   salary: { amount: number; currency: string; base: number };
   unallocated: { amount: number; currency: string };
@@ -152,6 +156,7 @@ export interface CycleSummary {
     income_base: number;
     expense_base: number;
     net_base: number;
+    in_wallets_base: number;
     spendable_remaining_base: number;
     safe_daily_base: number;
   };

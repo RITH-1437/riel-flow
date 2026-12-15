@@ -55,7 +55,7 @@ const lowWallet = (b: Budget) => !isSaving(b) && (state(b) !== 'ok' || ref$.acco
           <template v-else-if="state(b) === 'saving'">{{ ref$.money(b.allocated - b.spent, b.currency) }} saved this cycle</template>
           <template v-else>{{ ref$.money(b.remaining, b.currency) }} left</template>
         </p>
-        <button v-if="lowWallet(b)" class="-my-2 shrink-0 rounded-md px-2 py-2 font-semibold text-ink-2 hover:bg-hover sm:my-0 sm:px-1.5 sm:py-0.5" @click="$emit('topUp', b.account_id)">
+        <button v-if="lowWallet(b)" class="hit -my-2 shrink-0 rounded-md px-2 py-2 font-semibold text-ink-2 hover:bg-hover sm:my-0 sm:px-1.5 sm:py-0.5" @click="$emit('topUp', b.account_id)">
           Top up →
         </button>
       </div>

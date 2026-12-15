@@ -97,7 +97,7 @@ function topUp(accountId: number) {
             <p class="mt-0.5 text-xs text-muted">Everything you hold — not the same as this cycle's budget.</p>
           </div>
           <div v-if="displayOptions.length > 1" class="segmented" role="radiogroup" aria-label="Display currency">
-            <button v-for="c in displayOptions" :key="c" role="radio" class="seg num !h-7 !px-2.5 text-xs max-sm:!h-9" :aria-checked="display === c" @click="display = c">{{ c }}</button>
+            <button v-for="c in displayOptions" :key="c" role="radio" class="seg hit num !h-7 !px-2.5 text-xs max-sm:!h-9" :aria-checked="display === c" @click="display = c">{{ c }}</button>
           </div>
         </div>
         <p class="num mt-3 truncate text-[26px] leading-tight font-semibold tracking-tight min-[400px]:text-[30px]">{{ ref$.money(total, display) }}</p>
@@ -119,7 +119,7 @@ function topUp(accountId: number) {
             <p v-if="otherOf(a.currency)" class="num truncate text-[11px] text-muted max-sm:text-xs">≈ {{ ref$.money(ref$.convert(a.balance, a.currency, otherOf(a.currency)!), otherOf(a.currency)!) }}</p>
             <button
               v-if="isLow(a)"
-              class="relative z-[1] mt-2 inline-flex h-9 items-center gap-1 self-start rounded-md bg-ink px-2.5 text-xs font-semibold text-white hover:bg-ink-2 sm:h-7 sm:px-2 sm:text-[11px]"
+              class="hit relative z-[1] mt-2 inline-flex h-9 items-center gap-1 self-start rounded-md bg-ink px-2.5 text-xs font-semibold text-white hover:bg-ink-2 sm:h-7 sm:px-2 sm:text-[11px]"
               @click="topUp(a.id)"
             >
               <AppIcon name="swap" :size="12" />Top up
@@ -135,15 +135,15 @@ function topUp(accountId: number) {
         <section class="card lg:col-span-8">
           <div class="card-pad pb-0">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 class="section-title">Where your salary went</h2>
+              <h2 class="section-title">Where your money went</h2>
               <p class="text-xs text-muted">Tap a band for amounts · in <span class="num">{{ base }}</span></p>
             </div>
-            <p class="mt-0.5 text-xs text-muted">From your salary (left) into wallets (middle) and spending (right).</p>
+            <p class="mt-0.5 text-xs text-muted">What you had and earned (left), through your wallets (middle), to spending and what's left (right).</p>
           </div>
           <div class="pt-2 sm:px-4">
             <!-- phones: keep the chart readable and let it scroll sideways -->
             <div v-if="cycle.sankey.links.length" class="overflow-x-auto overscroll-x-contain px-2 [scrollbar-width:thin] sm:px-0">
-              <SankeyChart class="min-w-[600px] sm:min-w-0" :data="cycle.sankey" :format="fmtBase" />
+              <SankeyChart class="min-w-[600px] sm:min-w-0" :data="cycle.sankey" :format="fmtBase" :format-native="ref$.money" />
             </div>
             <p v-if="cycle.sankey.links.length" class="px-4 pt-1 text-xs text-muted sm:hidden">Swipe the chart sideways to see where it all went →</p>
             <EmptyState v-else icon="split" title="No money has moved yet" body="After your first payday, this shows how your salary moves into each wallet and what you spend it on.">
@@ -154,20 +154,24 @@ function topUp(accountId: number) {
             <div class="border-line px-4 py-3.5 sm:border-r sm:px-5">
               <dt class="eyebrow">Income</dt>
               <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.income_base) }}</dd>
+              <dd class="mt-0.5 text-[11px] leading-snug text-muted">Salary and other money in</dd>
             </div>
             <div class="border-l border-line px-4 py-3.5 sm:border-r sm:border-l-0 sm:px-5">
               <dt class="eyebrow">Spent</dt>
               <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.expense_base) }}</dd>
+              <dd class="mt-0.5 text-[11px] leading-snug text-muted">All expenses this cycle</dd>
             </div>
             <div class="border-t border-line px-4 py-3.5 sm:border-t-0 sm:border-r sm:px-5">
               <dt class="eyebrow">Left over</dt>
               <dd class="num mt-1 text-[15px] font-semibold" :class="cycle.totals.net_base < 0 ? 'text-bad-ink' : 'text-good-ink'">
                 {{ ref$.money(cycle.totals.net_base, base, { sign: true }) }}
               </dd>
+              <dd class="mt-0.5 text-[11px] leading-snug text-muted">Income minus spent</dd>
             </div>
             <div class="border-t border-l border-line px-4 py-3.5 sm:border-t-0 sm:border-l-0 sm:px-5">
-              <dt class="eyebrow">Still to spend</dt>
-              <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.spendable_remaining_base) }}</dd>
+              <dt class="eyebrow">{{ cycle.is_open ? 'In wallets now' : 'In wallets at end' }}</dt>
+              <dd class="num mt-1 text-[15px] font-semibold">{{ fmtBase(cycle.totals.in_wallets_base) }}</dd>
+              <dd class="mt-0.5 text-[11px] leading-snug text-muted">{{ fmtBase(cycle.totals.spendable_remaining_base) }} of it still to spend</dd>
             </div>
           </dl>
         </section>
@@ -215,7 +219,7 @@ function topUp(accountId: number) {
         <section class="card card-pad lg:col-span-8">
           <div class="mb-1 flex items-baseline justify-between">
             <h2 class="section-title">Recent</h2>
-            <RouterLink to="/transactions" class="text-xs font-semibold text-muted hover:text-ink">View all →</RouterLink>
+            <RouterLink to="/transactions" class="hit text-xs font-semibold text-muted hover:text-ink">View all →</RouterLink>
           </div>
           <TxList v-if="data.recent.length" :items="data.recent" actions />
           <EmptyState v-else compact icon="list" title="No transactions in this cycle yet" body="Log what you spend — it takes a few seconds.">
