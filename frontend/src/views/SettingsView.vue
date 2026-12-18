@@ -285,6 +285,28 @@ async function confirmRestore() {
     restoring.value = false;
   }
 }
+// ---- clear all transactions (typed confirmation; the server snapshots the database first)
+const clearOpen = ref(false);
+const clearText = ref('');
+const clearing = ref(false);
+function openClear() {
+  clearText.value = '';
+  clearOpen.value = true;
+}
+async function confirmClear() {
+  clearing.value = true;
+  try {
+    const r = await api.post<{ transactions: number; cycles: number; backup: string | null }>('/transactions/clear', { confirm: clearText.value.trim() });
+    clearOpen.value = false;
+    await refreshAll();
+    ui.toast(r.backup ? `Cleared ${r.transactions} transactions · copy saved first` : 'Nothing to clear');
+  } catch (e) {
+    ui.fail(e);
+  } finally {
+    clearing.value = false;
+  }
+}
+
 const PRETTY: Record<string, string> = {
   accounts: 'Wallets',
   transactions: 'Transactions',
@@ -469,6 +491,16 @@ const PRETTY: Record<string, string> = {
           </label>
         </div>
         <p v-if="ref$.settings?.last_restore_at" class="num text-xs text-muted">Last restore {{ ago(ref$.settings.last_restore_at) }}</p>
+
+        <div class="flex flex-col gap-3 rounded-xl border border-bad/25 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0 text-[13px]">
+            <p class="font-semibold text-bad-ink">Start fresh</p>
+            <p class="text-xs text-muted">Delete every transaction and pay cycle. Wallets, categories and payday rules stay.</p>
+          </div>
+          <button class="btn shrink-0 border border-bad/30 bg-surface text-bad-ink hover:bg-bad/8 max-sm:h-11" @click="openClear">
+            <AppIcon name="trash" />Clear all transactions
+          </button>
+        </div>
       </div>
     </section>
 
@@ -569,6 +601,24 @@ const PRETTY: Record<string, string> = {
     </BaseModal>
 
     <!-- confirm delete (category / currency / wallet) -->
+    <BaseModal v-if="clearOpen" title="Clear all transactions?" @close="clearOpen = false">
+      <form @submit.prevent="clearText.trim() === 'DELETE' && !clearing && confirmClear()">
+        <p class="text-[13px] text-ink-2">
+          This deletes <b>every expense, income and transfer</b> and all <b>pay cycles</b>, so every wallet goes back to its opening balance.
+          Wallets, categories, payday rules and settings are kept.
+        </p>
+        <p class="mt-2 text-[13px] text-ink-2">A copy of your database is saved in <code class="num text-xs">data/backups/</code> first, so you can get it back.</p>
+        <label class="label mt-4" for="clear-confirm">Type <b class="num">DELETE</b> to confirm</label>
+        <input id="clear-confirm" v-model="clearText" class="input num" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="DELETE" />
+        <div class="mt-5 flex flex-wrap justify-end gap-2">
+          <button type="button" class="btn-ghost max-sm:h-11" @click="clearOpen = false">Cancel</button>
+          <button type="submit" class="btn max-sm:h-11 bg-bad text-white hover:bg-bad-ink" :disabled="clearText.trim() !== 'DELETE' || clearing">
+            {{ clearing ? 'Clearing…' : 'Clear everything' }}
+          </button>
+        </div>
+      </form>
+    </BaseModal>
+
     <BaseModal v-if="confirmDel" :title="confirmDel.title" @close="confirmDel = null">
       <p class="text-[13px] text-ink-2">{{ confirmDel.body }}</p>
       <div class="mt-5 flex flex-wrap justify-end gap-2">

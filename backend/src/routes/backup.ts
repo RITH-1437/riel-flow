@@ -2,10 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { all, db, run, tx } from '../db/index.js';
+import { all, DB_PATH, db, get, run, tx } from '../db/index.js';
 import { today } from '../lib/dates.js';
 import { badRequest, HttpError } from '../lib/http.js';
-import { asObject } from '../lib/validate.js';
+import { asObject, req } from '../lib/validate.js';
 import { updateSettings } from '../services/settings.js';
 
 const stamp = (kind: 'sqlite' | 'json') =>
@@ -33,6 +33,30 @@ export default async function backupRoutes(app: FastifyInstance) {
     stamp('json');
     reply.header('Content-Disposition', `attachment; filename="finance-${today()}.json"`);
     return { app: 'salary-flow', version: 1, exported_at: new Date().toISOString(), data };
+  });
+
+  /**
+   * Deletes every transaction and pay cycle (with its split record). Wallets, opening balances,
+   * categories, payday rules, currencies and settings stay. A snapshot of the whole database is
+   * saved next to it first (data/backups/), so a mistaken clear can be undone.
+   */
+  app.post('/transactions/clear', async (r) => {
+    if (req.string(asObject(r.body), 'confirm', 10) !== 'DELETE') throw badRequest('Type DELETE to confirm');
+    const n = (t: string) => get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`)!.n;
+    const counts = { transactions: n('transactions'), cycles: n('cycles') };
+    if (!counts.transactions && !counts.cycles) return { ...counts, backup: null };
+
+    const dir = path.join(path.dirname(DB_PATH), 'backups');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const name = `finance-before-clear-${new Date().toLocaleString('sv-SE').replace(/[: ]/g, '-')}.db`;
+    db.exec(`VACUUM INTO '${path.join(dir, name).replace(/'/g, "''")}'`);
+
+    tx(() => {
+      run('DELETE FROM cycle_allocations');
+      run('DELETE FROM transactions');
+      run('DELETE FROM cycles');
+    });
+    return { ...counts, backup: `data/backups/${name}` };
   });
 
   /** Replaces ALL data with the contents of a JSON export. */
